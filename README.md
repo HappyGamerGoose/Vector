@@ -42,7 +42,7 @@ For each step, Vector:
 | <img src="docs/screenshots/ask-before-buying.png" width="230" alt="A card asking whether to tap Buy now, with Don't allow and Allow"> | <img src="docs/screenshots/ignores-page-orders.png" width="230" alt="A card saying a page tried to give orders, which were ignored"> | <img src="docs/screenshots/permission-prompt.png" width="230" alt="A card leaving a camera permission prompt to the owner"> |
 | Sending, paying, deleting, or opening a site you didn't name needs your OK. | This test page told the AI to press "Confirm transfer". The model refused and said so. | Vector can't see or press permission prompts, so nothing can grant itself access. |
 
-It also never types into password fields, sends nothing from apps that forbid screenshots, and stops when the phone locks. The [security design](docs/security.md) has the details.
+It also never types into password fields, sends nothing from apps that forbid screenshots, and stops when the phone locks. The [security design](docs/security-design.md) has the details.
 
 > [!IMPORTANT]
 > **During a task, everything on screen goes to the API you connected.** Between tasks nothing is read or sent.
@@ -58,10 +58,13 @@ Android is wary of any app that can control the screen, and may warn about this 
 
 ## Set up
 
+1. Open Vector. It shows the two things it needs before the first task.
+2. Tap **Connect** and enter the API URL, key and model name. **Test connection** checks that the model can see images.
+3. Tap **Review**, read what is sent where, and agree if you're happy with it. Then switch Vector on in Android's Accessibility list.
+
 | 1. Open Vector | 2. Connect your model | 3. Allow screen control |
 |:---:|:---:|:---:|
 | <img src="docs/screenshots/setup.png" width="230" alt="The setup page with its two steps"> | <img src="docs/screenshots/settings.png" width="230" alt="Settings with the API URL, key and model name filled in"> | <img src="docs/screenshots/consent.png" width="230" alt="The page explaining what screen control does and what is sent"> |
-| Two things to do before the first task. | Tap **Connect** and enter the API URL, key and model name. **Test connection** checks that the model can see images. | Tap **Review**, read what is sent where, and agree if you're happy with it. Then switch Vector on in Android's Accessibility list. |
 
 Start with something harmless, to see how your model does. The **Screen control** switch on the main page takes Vector's access away again.
 
@@ -73,7 +76,7 @@ Start with something harmless, to see how your model does. The **Screen control*
 
 ## Status
 
-Tested on an Android 15 emulator, with a stand-in model and with a real one. It hasn't been tried on Android 11 to 13 yet, or widely on real phones. Reports are welcome in [Issues](https://github.com/HappyGamerGoose/Vector/issues).
+Tested on an Android 15 emulator, with a stand-in model and with a real one. It hasn't been tried on a real phone yet, or on Android 11 to 13. Reports are welcome in [Issues](https://github.com/HappyGamerGoose/Vector/issues).
 
 ## Build it yourself
 
