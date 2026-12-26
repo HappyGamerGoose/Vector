@@ -1,0 +1,229 @@
+package com.vector.agent
+
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.SocketTimeoutException
+import java.net.URL
+import java.util.Base64
+import kotlin.concurrent.thread
+
+/** @param waitMs how long the server wants to be left alone before the next try. */
+class ApiException(message: String, val retryable: Boolean = false, val waitMs: Long = 0) : Exception(message)
+
+/** Sends one prompt and one image to an OpenAI-compatible or Anthropic endpoint and returns the text reply. */
+class VlmClient(private val config: Config) {
+    @Volatile private var active: HttpURLConnection? = null
+    @Volatile private var cancelled = false
+
+    /** Aborts the request in flight. Closing a TLS socket does network I/O, so it can't run on the main thread. */
+    fun cancel() {
+        cancelled = true
+        active?.let { thread { it.disconnect() } }
+    }
+
+    @Throws(ApiException::class, InterruptedException::class)
+    fun complete(system: String, prompt: String, jpeg: ByteArray?): String {
+        val image = jpeg?.let { Base64.getEncoder().encodeToString(it) }
+        val body = when (config.endpoint.format) {
+            ApiFormat.OPENAI -> openAiBody(system, prompt, image)
+            ApiFormat.ANTHROPIC -> anthropicBody(system, prompt, image)
+        }.toString().toByteArray()
+
+        var delay = 2_000L
+        repeat(RETRIES) {
+            val wait = try {
+                return send(body)
+            } catch (e: ApiException) {
+                if (!e.retryable || cancelled) throw e
+                maxOf(delay, e.waitMs)
+            }
+            Thread.sleep(wait)
+            delay *= 3
+        }
+        return send(body)
+    }
+
+    private fun openAiBody(system: String, prompt: String, image: String?): JSONObject {
+        val content = JSONArray().put(JSONObject().put("type", "text").put("text", prompt))
+        if (image != null) {
+            val url = JSONObject().put("url", "data:image/jpeg;base64,$image")
+            content.put(JSONObject().put("type", "image_url").put("image_url", url))
+        }
+        // No temperature or token limit: which of those a model accepts differs between providers.
+        return JSONObject()
+            .put("model", config.model)
+            .put("stream", false)
+            .put(
+                "messages",
+                JSONArray()
+                    .put(JSONObject().put("role", "system").put("content", system))
+                    .put(JSONObject().put("role", "user").put("content", content)),
+            )
+    }
+
+    private fun anthropicBody(system: String, prompt: String, image: String?): JSONObject {
+        val content = JSONArray()
+        if (image != null) {
+            val source = JSONObject().put("type", "base64").put("media_type", "image/jpeg").put("data", image)
+            content.put(JSONObject().put("type", "image").put("source", source))
+        }
+        content.put(JSONObject().put("type", "text").put("text", prompt))
+        return JSONObject()
+            .put("model", config.model)
+            .put("max_tokens", 16_000)
+            .put("system", system)
+            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
+    }
+
+    private fun send(body: ByteArray): String {
+        if (cancelled) throw InterruptedException()
+        val host = config.endpoint.host
+        val url = URL(config.endpoint.url)
+        if (url.protocol != "https" && !isOnLocalNetwork(url.host)) {
+            throw ApiException("$host isn’t on your own network, so it needs an https address.")
+        }
+        val connection = url.openConnection() as HttpURLConnection
+        active = connection
+        var sent = false
+        try {
+            if (cancelled) throw InterruptedException() // cancel() may have come just before it could see this connection.
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 20_000
+            connection.readTimeout = ANSWER_MINUTES * 60_000
+            // Steps are far enough apart for servers to drop an idle connection, and a request on a dropped one fails.
+            connection.setRequestProperty("Connection", "close")
+            connection.instanceFollowRedirects = false // Never forward the key to another address.
+            connection.doOutput = true
+            connection.setFixedLengthStreamingMode(body.size)
+            connection.setRequestProperty("Content-Type", "application/json")
+            authorize(connection)
+            connection.outputStream.use { it.write(body) }
+            sent = true
+
+            val status = connection.responseCode
+            val stream = if (status < 400) connection.inputStream else connection.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (status in 300..399) {
+                throw ApiException("$host redirected to ${connection.getHeaderField("Location")}. Use that address as the API URL.")
+            }
+            if (status >= 400) throw httpError(status, text, connection.getHeaderField("Retry-After"))
+            return when (config.endpoint.format) {
+                ApiFormat.OPENAI -> readOpenAi(text)
+                ApiFormat.ANTHROPIC -> readAnthropic(text)
+            }
+        } catch (e: IllegalArgumentException) {
+            // Its message can contain the key, so don't repeat it.
+            throw ApiException("Android can’t use this API URL or key. Check both in Settings.")
+        } catch (e: IOException) {
+            if (sent && e is SocketTimeoutException) throw ApiException("$host didn’t answer within $ANSWER_MINUTES minutes.")
+            throw ApiException("Couldn’t reach $host: ${e.message ?: e.javaClass.simpleName}", retryable = true)
+        } finally {
+            connection.disconnect()
+            active = null
+        }
+    }
+
+    /** Checks where the name really leads: a short name such as "server" can still point to the internet. */
+    private fun isOnLocalNetwork(host: String): Boolean = try {
+        InetAddress.getAllByName(host.trim('[', ']')).all { Endpoint.isPrivateHost(it.hostAddress.orEmpty()) }
+    } catch (e: IOException) {
+        throw ApiException("Couldn’t find $host.", retryable = true)
+    }
+
+    private fun authorize(connection: HttpURLConnection) {
+        val key = config.apiKey
+        if (config.endpoint.format == ApiFormat.ANTHROPIC) {
+            connection.setRequestProperty("anthropic-version", "2026-10-21")
+            if (key.isNotEmpty()) connection.setRequestProperty("x-api-key", key)
+        } else if (key.isNotEmpty()) {
+            connection.setRequestProperty("Authorization", "Bearer $key")
+            if (config.endpoint.host.endsWith(".azure.com")) connection.setRequestProperty("api-key", key)
+        }
+    }
+
+    private fun httpError(status: Int, body: String, retryAfter: String?): ApiException {
+        val detail = errorMessage(body) ?: body.trim().take(300)
+        val meaning = when (status) {
+            401, 403 -> "The API key was rejected"
+            404 -> "The address or model name wasn’t found"
+            413 -> "The screenshot was too large for this server"
+            429 -> "The API is limiting requests"
+            in 500..599 -> "The API had a server error"
+            else -> "The API refused the request"
+        }
+        return ApiException(
+            "$meaning (HTTP $status)." + if (detail.isEmpty()) "" else " $detail",
+            // An account that has run out of credit also gets a 429, and waiting won't help it.
+            retryable = status == 408 || (status == 429 && "insufficient_quota" !in body) || status >= 500,
+            waitMs = if (status == 429) limitWait(retryAfter) else 0,
+        )
+    }
+
+    /** Most limits are per minute, so without other advice the retries are spread over about that long. */
+    private fun limitWait(retryAfter: String?): Long =
+        ((retryAfter?.trim()?.toDoubleOrNull() ?: 20.0) * 1000).toLong().coerceIn(1_000, 60_000)
+
+    private fun errorMessage(body: String): String? {
+        val json = readJson(body) ?: return null
+        val message = json.optJSONObject("error")?.optString("message")
+            ?: json.optString("error").ifEmpty { json.optString("message") }
+        return message.trim().take(300).ifEmpty { null }
+    }
+
+    private fun readOpenAi(text: String): String = read(text) { json ->
+        val choice = json.getJSONArray("choices").getJSONObject(0)
+        val message = choice.getJSONObject("message")
+        val content = when (val value = message.opt("content")) {
+            is String -> value
+            is JSONArray -> joinText(value)
+            else -> ""
+        }
+        if (content.isBlank()) {
+            val refusal = if (message.isNull("refusal")) "" else message.optString("refusal")
+            throw ApiException(
+                when {
+                    refusal.isNotEmpty() -> "The model declined: $refusal"
+                    choice.optString("finish_reason") == "length" -> "The model ran out of output tokens before answering."
+                    else -> "The model sent an empty reply."
+                },
+                retryable = refusal.isEmpty() && choice.optString("finish_reason") != "length",
+            )
+        }
+        content
+    }
+
+    private fun readAnthropic(text: String): String = read(text) { json ->
+        if (json.optString("stop_reason") == "refusal") throw ApiException("The model declined this request.")
+        joinText(json.getJSONArray("content")).ifBlank {
+            val ranOut = json.optString("stop_reason") == "max_tokens"
+            throw ApiException(
+                if (ranOut) "The model ran out of output tokens before answering." else "The model sent an empty reply.",
+                retryable = !ranOut,
+            )
+        }
+    }
+
+    private fun read(text: String, answer: (JSONObject) -> String): String = try {
+        answer(readJson(text) ?: throw JSONException("Not a JSON object"))
+    } catch (_: JSONException) {
+        // Some gateways report errors with HTTP 200.
+        errorMessage(text)?.let { throw ApiException("The API reported an error. $it") }
+        throw ApiException("${config.endpoint.host} sent a reply this app can’t read. Check the API URL. It began: ${text.trim().take(120)}")
+    }
+
+    private fun joinText(parts: JSONArray): String = buildString {
+        for (i in 0 until parts.length()) {
+            val part = parts.optJSONObject(i) ?: continue
+            if (part.optString("type") == "text") append(part.optString("text"))
+        }
+    }
+
+    private companion object {
+        const val RETRIES = 3
+        const val ANSWER_MINUTES = 5
+    }
+}

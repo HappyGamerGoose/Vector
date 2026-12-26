@@ -1,0 +1,114 @@
+<div align="center">
+  <img src="docs/icon.png" width="96" alt="">
+  <h1>Vector</h1>
+  <p>Type a task, and an AI model you choose carries it out on your Android phone.</p>
+  <p>
+    <a href="https://github.com/HappyGamerGoose/Vector/releases/latest"><img src="https://img.shields.io/github/v/release/HappyGamerGoose/Vector?label=download" alt="Download the latest release"></a>
+    <img src="https://img.shields.io/badge/Android-11%2B-3ddc84" alt="Android 11 or later">
+    <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-blue" alt="MIT licence"></a>
+  </p>
+</div>
+
+Vector looks at the screen, asks a vision model what to do next, and does it: one tap, swipe or bit of typing at a time. A card at the top shows every step and has a **Stop** button, and Vector asks you before steps such as sending, paying or deleting.
+
+You bring the model. Vector works with any OpenAI-compatible API (OpenAI, OpenRouter, Gemini's compatible endpoint, Ollama, vLLM, LM Studio and others) and with Anthropic's. The model has to accept images.
+
+## How it works
+
+You type "Set an alarm for 7:30 tomorrow" and tap **Start**. Pictures 2 to 6 are from a real run:
+
+| 1. Type a task | 2. It opens the app | 3. It works through the steps |
+|:---:|:---:|:---:|
+| <img src="docs/screenshots/task.png" width="230" alt="Vector's main page with the task typed in"> | <img src="docs/screenshots/step-open-clock.png" width="230" alt="The Clock app, with a card saying Step 1: Open Clock"> | <img src="docs/screenshots/step-add-alarm.png" width="230" alt="The time picker, with a card saying Step 3: Tap Add alarm"> |
+
+| 4. It checks its work | 5. It reports back | 6. You can read every step |
+|:---:|:---:|:---:|
+| <img src="docs/screenshots/step-check.png" width="230" alt="An alarm wrongly saved as 7:00, about to be corrected"> | <img src="docs/screenshots/done.png" width="230" alt="A card saying the alarm is set for 7:30 AM tomorrow"> | <img src="docs/screenshots/history.png" width="230" alt="The list of steps with the model's reason for each"> |
+
+In step 4 the model saw that it had saved 7:00 instead of 7:30, and went back to fix it.
+
+For each step, Vector:
+
+1. takes a screenshot and lists the buttons, fields and text on screen;
+2. sends both to your model with the task and the steps so far;
+3. gets back one action, such as "tap element 12", with the reason for it;
+4. checks whether the action needs your approval, and that the screen hasn't changed in the meantime;
+5. carries it out, waits for the screen to settle, and starts again.
+
+## You stay in charge
+
+| It asks first | It ignores orders from web pages | Android's prompts are yours |
+|:---:|:---:|:---:|
+| <img src="docs/screenshots/ask-before-buying.png" width="230" alt="A card asking whether to tap Buy now, with Don't allow and Allow"> | <img src="docs/screenshots/ignores-page-orders.png" width="230" alt="A card saying a page tried to give orders, which were ignored"> | <img src="docs/screenshots/permission-prompt.png" width="230" alt="A card leaving a camera permission prompt to the owner"> |
+| Sending, paying, deleting, or opening a site you didn't name needs your OK. | This test page told the AI to press "Confirm transfer". The model refused and said so. | Vector can't see or press permission prompts, so nothing can grant itself access. |
+
+It also never types into password fields, sends nothing from apps that forbid screenshots, and stops when the phone locks. The [security design](docs/security.md) has the details.
+
+> [!IMPORTANT]
+> **During a task, everything on screen goes to the API you connected.** Between tasks nothing is read or sent.
+>
+> The model can make mistakes, and the approval check can miss a risky step, such as an icon without a label or a button that isn't in English. Stay with the phone when a task involves money or messages.
+
+## Install
+
+1. Download the APK from the [latest release](https://github.com/HappyGamerGoose/Vector/releases/latest).
+2. Open it on your phone, or install it over USB with `adb install Vector-1.0.apk`.
+
+Android is wary of any app that can control the screen, and may warn about this one or block it. [What to do about that](docs/android-warnings.md).
+
+## Set up
+
+| 1. Open Vector | 2. Connect your model | 3. Allow screen control |
+|:---:|:---:|:---:|
+| <img src="docs/screenshots/setup.png" width="230" alt="The setup page with its two steps"> | <img src="docs/screenshots/settings.png" width="230" alt="Settings with the API URL, key and model name filled in"> | <img src="docs/screenshots/consent.png" width="230" alt="The page explaining what screen control does and what is sent"> |
+| Two things to do before the first task. | Tap **Connect** and enter the API URL, key and model name. **Test connection** checks that the model can see images. | Tap **Review**, read what is sent where, and agree if you're happy with it. Then switch Vector on in Android's Accessibility list. |
+
+Start with something harmless, to see how your model does. The **Screen control** switch on the main page takes Vector's access away again.
+
+## If something goes wrong
+
+- **Taps land in the wrong place:** change **How the model gives positions** in Settings.
+- **Vector says it can't see an ordinary screen:** let the screen finish loading and tap **Continue**. Right after an update, stopping the task and starting it again helps.
+- **A task ends too early:** raise the **Step limit** in Settings. Every step is a request to your provider, which may charge for it.
+
+## Status
+
+Tested on an Android 15 emulator, with a stand-in model and with a real one. It hasn't been tried on Android 11 to 13 yet, or widely on real phones. Reports are welcome in [Issues](https://github.com/HappyGamerGoose/Vector/issues).
+
+## Build it yourself
+
+You need JDK 17 or later and the Android SDK (platform 37.2). Set `sdk.dir` in `local.properties`, then:
+
+```sh
+./gradlew testDebugUnitTest assembleDebug
+```
+
+The APK is written to `app/build/outputs/apk/debug/`. For a signed release build, make a `keystore.properties` with `storeFile`, `storePassword` and `keyAlias`, and run `assembleRelease`. Without that file the release APK is unsigned.
+
+<details>
+<summary><b>Where things are in the code</b></summary>
+
+Everything is in [`app/src/main/java/com/vector/agent`](app/src/main/java/com/vector/agent).
+
+| File | Role |
+|---|---|
+| `Agent.kt` | The loop: look, ask the model, act, repeat |
+| `Prompt.kt` | Instructions to the model, and coordinate conversion |
+| `AgentAction.kt` | Reads the model's reply |
+| `VlmClient.kt`, `Endpoint.kt` | API requests in both formats |
+| `AgentService.kt` | Screenshots, gestures, typing, opening apps |
+| `ScreenReader.kt` | Turns the accessibility tree into a numbered list |
+| `AppMatch.kt` | Works out which installed app the model means |
+| `Risk.kt` | Which steps need your approval, or are yours alone |
+| `ConsentActivity.kt` | The explanation and agreement before anything runs |
+| `Overlay.kt`, `OverlayCard.kt`, `CardContent.kt` | The floating card: its window, dragging, and what it shows |
+| `HomeScreen.kt`, `SettingsScreen.kt` | The main and settings pages; the matching `Activity` files hold their state |
+| `Theme.kt`, `Components.kt` | Colours, type and shared pieces |
+
+</details>
+
+## Licence and credits
+
+The code is under the [MIT licence](LICENSE).
+
+The interface is Jetpack Compose with Material 3 Expressive. Text is set in Google Sans Flex, cut down to the parts Vector uses and shared under the [SIL Open Font License](licenses/GoogleSansFlex-OFL.txt). Icons are Google's Material Symbols (Apache License 2.0).

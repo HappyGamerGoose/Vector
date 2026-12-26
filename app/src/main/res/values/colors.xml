@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Only for the moment before the first screen is drawn. Everything else takes its colours from Theme.kt. -->
+    <color name="window">#EFEDF4</color>
+    <color name="icon_background">#1747D1</color>
+</resources>
