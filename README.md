@@ -47,7 +47,7 @@ It also never types into password fields, sends nothing from apps that forbid sc
 > [!IMPORTANT]
 > **During a task, everything on screen goes to the API you connected.** Between tasks nothing is read or sent.
 >
-> The model can make mistakes, and the approval check can miss a risky step, such as an icon without a label or a button that isn't in English. Stay with the phone when a task involves money or messages.
+> The model can make mistakes, and the approval check can miss a risky step, such as a button whose name doesn't say what it does. Text on a page or in a message can also try to mislead it. Stay with the phone when a task involves money or messages.
 
 ## Install
 
@@ -55,7 +55,7 @@ Install Vector from a computer. In some countries Google Play Protect blocks it 
 
 1. On the computer, download the APK from the [latest release](https://github.com/HappyGamerGoose/Vector/releases/latest) and get Google's [platform tools](https://developer.android.com/tools/releases/platform-tools), which include `adb`.
 2. On the phone, open **Settings > About phone** and tap **Build number** seven times. Then turn on **USB debugging** in **Developer options**.
-3. Connect the phone by USB, accept the prompt on it, and run `adb install Vector-1.1.apk`.
+3. Connect the phone by USB, accept the prompt on it, and run `adb install Vector-1.2.apk`.
 4. Turn **USB debugging** off again.
 
 ## Set up
@@ -118,6 +118,7 @@ Everything is in [`app/src/main/java/com/vector/agent`](app/src/main/java/com/ve
 | `ScreenReader.kt` | Turns the accessibility tree into a numbered list |
 | `AppMatch.kt` | Works out which installed app the model means |
 | `Risk.kt` | Which steps need your approval, or are yours alone |
+| `Untrusted.kt` | Removes hidden text, and spots text that tries to direct the model |
 | `ConsentActivity.kt` | The explanation and agreement before anything runs |
 | `Overlay.kt`, `OverlayCard.kt`, `CardContent.kt` | The floating card: its window, dragging, and what it shows |
 | `HomeScreen.kt`, `SettingsScreen.kt` | The main and settings pages; the matching `Activity` files hold their state |

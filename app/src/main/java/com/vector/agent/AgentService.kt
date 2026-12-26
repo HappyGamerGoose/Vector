@@ -78,7 +78,8 @@ class AgentService : AccessibilityService() {
     }
 
     fun startTask(config: Config, task: String) {
-        if (!Settings(this).hasAgreed(config)) return
+        // A second tap on Start can arrive before the first one shows, and mustn't end the task that it began.
+        if (agent?.isWorking == true || !Settings(this).hasAgreed(config)) return
         stopTask()
         watchScreen(true)
         agent = Agent(this, config, task).also { it.start() }
@@ -216,8 +217,8 @@ class AgentService : AccessibilityService() {
 
     /** Captures the display without the overlay in it. Null when Android refuses. */
     fun screenshot(): Bitmap? {
-        overlay.hide()
         try {
+            overlay.hide()
             repeat(4) {
                 when (val result = capture()) {
                     is Bitmap -> return result
@@ -360,17 +361,33 @@ class AgentService : AccessibilityService() {
         val onWebPage = isOnWebPage(field)
         if (!onWebPage && isBrowser(field.packageName)) return false // The address bar. Where it leads is checked separately.
         val options = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) null else inputMethod?.currentInputEditorInfo?.imeOptions
-        return Risk.enterMaySend(options, onWebPage, nameOf(field))
+        return Risk.enterMaySend(options, onWebPage, fieldName(field))
     }
 
     /** True when [text] in [field] can open a web page: in a browser's address bar, or in a search box that takes addresses. */
     fun opensAddresses(field: AccessibilityNodeInfo, text: String): Boolean = !isOnWebPage(field) &&
-        (isBrowser(field.packageName) || (Risk.isSearchField(nameOf(field)) && text.any { it in "/?" }))
+        (isBrowser(field.packageName) || (Risk.isSearchField(fieldName(field)) && text.any { it in "/?" }))
 
-    private fun isOnWebPage(field: AccessibilityNodeInfo) = ancestors(field).any { it.className?.contains("WebView") == true }
+    fun isOnWebPage(node: AccessibilityNodeInfo) = ancestors(node).any { it.className?.contains("WebView") == true }
 
-    private fun nameOf(field: AccessibilityNodeInfo) =
-        listOfNotNull(field.hintText, field.contentDescription, field.text?.takeIf { field.isShowingHintText }).joinToString(" ")
+    /**
+     * Every address that a browser shows around the page that [field] is on. A page chooses its own title, which may pose
+     * as an address, but it can't keep the browser from showing the real one too.
+     */
+    fun sitesAround(field: AccessibilityNodeInfo, screen: ScreenContent): Set<String> {
+        if (!isBrowser(field.packageName)) return emptySet()
+        return screen.elements.filter { it.node.windowId == field.windowId }.mapNotNull { element ->
+            val site = Risk.typedAddress(element.label.removePrefix("hint: "))?.let(Risk::siteOf)
+            site?.takeIf { ('.' in it || it == "localhost") && !isOnWebPage(element.node) }
+        }.toSet()
+    }
+
+    /** What the owner knows an app as. */
+    fun appName(packageName: String): String = try {
+        Untrusted.oneLine(packageManager.getApplicationLabel(packageManager.getApplicationInfo(packageName, 0)).toString())
+    } catch (_: PackageManager.NameNotFoundException) {
+        packageName
+    }
 
     /** Browsers are the apps that open any web address. */
     private fun isBrowser(name: CharSequence?): Boolean {

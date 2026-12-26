@@ -16,11 +16,14 @@ object RunLog {
         private set
     @Volatile var summary = ""
         private set
+
+    /** The latest ones. A task can go on for days. */
     val entries = CopyOnWriteArrayList<Entry>()
 
     /** Called on the main thread whenever anything above changes. */
     var onChange: (() -> Unit)? = null
 
+    private const val MAX_ENTRIES = 1_000
     private val main = Handler(Looper.getMainLooper())
 
     fun start(task: String) {
@@ -32,6 +35,7 @@ object RunLog {
     }
 
     fun add(entry: Entry) {
+        if (entries.size >= MAX_ENTRIES) entries.removeAt(0)
         entries += entry
         notifyChange()
     }

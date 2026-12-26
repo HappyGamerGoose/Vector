@@ -19,12 +19,15 @@ class AgentAction private constructor(val name: String, val thought: String, pri
 
     val element: Int? get() = number("element")?.toInt()
 
+    /** True when there is an "element" that isn't a number. */
+    val hasUnclearElement: Boolean get() = element == null && text("element").isNotBlank()
+
     /** Models also write "yes" or 1 for true. Anything that isn't clearly a no counts as a yes. */
     val risky: Boolean get() = text("risky").trim().lowercase() !in setOf("", "false", "no", "none", "0", "0.0")
 
-    fun text(key: String): String = if (args.isNull(key)) "" else args.optString(key, "")
+    fun text(key: String): String = if (args.isNull(key)) "" else Untrusted.visible(args.optString(key, ""))
     fun flag(key: String): Boolean = args.optBoolean(key, false)
-    fun number(key: String): Double? = args.optDouble(key, Double.NaN).takeUnless { it.isNaN() }
+    fun number(key: String): Double? = args.optDouble(key, Double.NaN).takeIf { it.isFinite() }
 
     fun point(xKey: String = "x", yKey: String = "y"): Pair<Double, Double>? {
         val x = number(xKey) ?: return null
@@ -47,7 +50,11 @@ class AgentAction private constructor(val name: String, val thought: String, pri
     /** What the model wants to remember. Not part of [toJson], because it is shown back separately. */
     val notes: String get() = text("notes")
 
-    fun toJson(): String = JSONObject(args.toString()).apply { remove("notes") }.toString()
+    fun toJson(): String = try {
+        Untrusted.visible(JSONObject(args.toString()).apply { remove("notes") }.toString())
+    } catch (_: Exception) { // Android reads numbers such as NaN, but can't write them.
+        "{\"action\":\"$name\"}"
+    }
 
     /** The same for two steps that do the same thing, however the model explains or numbers them. */
     fun essence(): String = args.keys().asSequence().toList().sorted()
@@ -74,23 +81,40 @@ class AgentAction private constructor(val name: String, val thought: String, pri
         /** Such as mailto: or tel:. In "example.com:8080" the colon comes after a dot, so it isn't one. */
         private val OTHER_SCHEME = Regex("^(?!localhost:)[a-z]+:", RegexOption.IGNORE_CASE)
 
-        /** No "@" before the path: "https://bank.com@evil.test" leads to evil.test. */
-        private val WEB_ADDRESS = Regex("^https?://[^/?#@\\s]+([/?#]|$)", RegexOption.IGNORE_CASE)
+        /** No "@" before the path: "https://bank.com@evil.test" leads to evil.test. To browsers, a backslash is a slash. */
+        private val WEB_ADDRESS = Regex("^https?://[^/?#@\\\\\\s]+([/?#]|$)", RegexOption.IGNORE_CASE)
 
-        /** Finds the action in a model reply, tolerating code fences, reasoning tags and text around the JSON. */
+        private val CODE_FENCE = Regex("```\\w*")
+
+        /**
+         * Finds the action in a model reply, tolerating code fences, reasoning tags and text around the JSON.
+         *
+         * A model that talks about what it sees may quote an action from the screen, such as one that a web page wants it
+         * to take. So when a reply has several with words in between, there is no telling which one it means. Several in
+         * a row are a plan, of which only the first can be right: the screen will have changed by the second.
+         */
         fun parse(reply: String): AgentAction {
             val text = reply.replace(REASONING, "")
+            var found: JSONObject? = null
+            var foundEnd = 0
             var start = text.indexOf('{')
             var tries = 0
             while (start != -1 && tries++ < MAX_TRIES) {
                 val end = closingBrace(text, start)
-                if (end != -1) {
-                    val json = readJson(text.substring(start, end + 1))
-                    if (json != null && json.has("action")) return fromJson(json)
+                val json = if (end == -1) null else readJson(text.substring(start, end + 1))
+                if (json == null || !json.has("action")) {
+                    start = text.indexOf('{', start + 1)
+                    continue
                 }
-                start = text.indexOf('{', start + 1)
+                if (found == null) {
+                    found = json
+                } else if (text.substring(foundEnd, start).replace(CODE_FENCE, "").any(Char::isLetter) && json.toString() != found.toString()) {
+                    throw BadReplyException("The reply had more than one action.")
+                }
+                foundEnd = end + 1
+                start = text.indexOf('{', foundEnd)
             }
-            throw BadReplyException("The reply had no JSON object with an \"action\".")
+            return fromJson(found ?: throw BadReplyException("The reply had no JSON object with an \"action\"."))
         }
 
         private fun fromJson(json: JSONObject): AgentAction {
@@ -99,12 +123,11 @@ class AgentAction private constructor(val name: String, val thought: String, pri
             if (name !in NAMES) throw BadReplyException("\"$raw\" is not one of the actions.")
             json.put("action", name)
             // Some vision models always answer with "coordinate": [x, y].
-            json.optJSONArray("coordinate")?.takeIf { it.length() >= 2 && !json.has("x") }?.let {
-                json.put("x", it.optDouble(0))
-                json.put("y", it.optDouble(1))
-                json.remove("coordinate")
+            json.optJSONArray("coordinate")?.takeIf { !json.has("x") }?.let {
+                val (x, y) = it.optDouble(0) to it.optDouble(1)
+                if (x.isFinite() && y.isFinite()) json.put("x", x).put("y", y).remove("coordinate")
             }
-            val thought = if (json.isNull("thought")) "" else json.optString("thought").trim()
+            val thought = if (json.isNull("thought")) "" else Untrusted.oneLine(json.optString("thought"))
             return AgentAction(name, thought, json)
         }
 

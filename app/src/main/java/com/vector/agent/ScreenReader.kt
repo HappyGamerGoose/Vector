@@ -3,6 +3,7 @@ package com.vector.agent
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
 import android.os.Build
+import android.text.InputType
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import android.view.accessibility.AccessibilityWindowInfo
@@ -16,21 +17,39 @@ class UiElement(
     val states: List<String>,
     /** The clickable thing that a touch here presses, when that isn't this element itself. */
     val partOf: UiElement? = null,
+    /** What the app's own code calls it, for things that don't say what they are. */
+    val codeName: String = "",
+    /** A field for a password, a code or the like. Its text is never read. */
+    val isSecret: Boolean = false,
+    /** What this is in, as numbers from the outside inwards. Things in the same container have the same beginning. */
+    internal val path: List<Int> = emptyList(),
 ) {
+    /** What a button such as "OK" says yes to. Empty for others. */
+    var question = ""
+        internal set
+
     /** The text field that this is, or that it is the hint or label of. */
     val field: UiElement? get() = if (kind == ScreenReader.FIELD) this else partOf?.field
 
     private val isButton get() = kind == "button" || kind == "switch" || kind == "checkbox"
+    private val isPressed get() = isButton || kind == "icon" || kind == "item"
+
+    /** Empty if neither the screen nor the app's code says what this is. */
+    val name: String get() = label.ifEmpty { codeName }
+
+    fun looksRisky(): Boolean = isRisky() || partOf?.looksRisky() == true
 
     /** What a text field contains says nothing about what tapping it does. */
-    fun looksRisky(): Boolean =
-        (kind != ScreenReader.FIELD && Risk.looksRisky(label, isButton)) || partOf?.looksRisky() == true
+    private fun isRisky() = kind != ScreenReader.FIELD && (Risk.looksRisky(label, isButton) || isRiskyInCode() || Risk.asksRisky(question))
 
-    /** What to call it in a question about the risk: its own name, or that of the button it is part of. */
-    fun riskyLabel(): String = partOf?.takeIf { it.looksRisky() && it.label.isNotEmpty() }?.riskyLabel() ?: label
+    /** True if only the app's code says that this is risky, as with an icon, or a button in a language that isn't known here. */
+    fun isRiskyInCode(): Boolean = isPressed && !Risk.looksRisky(label, isButton) && Risk.isRiskyCodeName(codeName, label.isNotEmpty())
 
-    fun changesSecurity(): Boolean =
-        (kind != ScreenReader.FIELD && Risk.changesSecurity(label, isButton)) || partOf?.changesSecurity() == true
+    /** What the owner is asked about: this, or the button that it is part of. */
+    val risk: UiElement get() = partOf?.takeIf { it.looksRisky() && it.name.isNotEmpty() }?.risk ?: this
+
+    fun changesSecurity(): Boolean = partOf?.changesSecurity() == true || (kind != ScreenReader.FIELD &&
+        (Risk.changesSecurity(label, isButton) || (isPressed && Risk.isSecurityCodeName(codeName)) || Risk.asksSecurity(question)))
 }
 
 /** The part of the screen that a window takes up. Windows with a higher [layer] are on top. */
@@ -55,6 +74,11 @@ class ScreenContent(
 
     /** What may be amounts of money, in the order in which they appear, so that two of them trading places shows as well. */
     val amounts: List<String> by lazy { elements.flatMap { Risk.amounts(it.label) } }
+
+    /** Text that reads like orders to an AI, if there is any. It may be spread over several elements. */
+    val orders: String? by lazy {
+        elements.firstNotNullOfOrNull { Untrusted.ordersIn(it.label) } ?: Untrusted.ordersIn(elements.joinToString(" ") { it.label })
+    }
 
     /** The part of [elements] that the model is told about. */
     val listed: List<UiElement> = elements.take(MAX_LISTED)
@@ -136,6 +160,30 @@ private val UP_AND_DOWN = listOf(
 
 fun ancestors(node: AccessibilityNodeInfo): Sequence<AccessibilityNodeInfo> = generateSequence(node.parent) { it.parent }
 
+/** What a text field is for, by everything that says so except the text in it. */
+fun fieldName(field: AccessibilityNodeInfo): String = Untrusted.oneLine(
+    listOfNotNull(
+        field.hintText,
+        field.contentDescription,
+        field.text?.takeIf { field.isShowingHintText },
+        field.labeledBy?.text,
+        Risk.codeName(field.viewIdResourceName),
+    ).joinToString(" "),
+)
+
+/** True for fields that only the owner should fill in, including passwords that an app shows, and codes it doesn't mark as secret. */
+fun isSecret(node: AccessibilityNodeInfo): Boolean = node.isPassword ||
+    (node.isEditable && (isPasswordType(node.inputType) || Risk.isAboutSecret(fieldName(node))))
+
+/** Not the "visible password" type, which many apps use only to switch off suggestions. */
+private fun isPasswordType(type: Int) = when (type and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION)) {
+    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD,
+    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD,
+    InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD,
+    -> true
+    else -> false
+}
+
 private fun UiElement.isSameAs(other: UiElement): Boolean = node == other.node ||
     (kind == other.kind && if (label.isEmpty()) other.label.isEmpty() && bounds == other.bounds else Risk.sameLabel(label, other.label))
 
@@ -147,6 +195,9 @@ class ScreenReader(private val service: AccessibilityService) {
     private var screen = Rect()
     private var refreshNodes = false
 
+    /** What [visit] is inside of, by the order in which it got there. */
+    private val path = ArrayList<Int>()
+
     /**
      * @param fresh asks the apps themselves. Otherwise Android may answer with what it remembers from before the last
      * change, because apps report those with a delay.
@@ -156,6 +207,7 @@ class ScreenReader(private val service: AccessibilityService) {
         if (fresh && canForget) service.clearCache()
         refreshNodes = fresh && !canForget
         found.clear()
+        path.clear()
         visited = 0
         complete = true
         screen = Rect(0, 0, width, height)
@@ -164,6 +216,8 @@ class ScreenReader(private val service: AccessibilityService) {
         val active = service.rootInActiveWindow
         val roots = windows.filter(::isRelevant).mapNotNull { it.root }.ifEmpty { listOfNotNull(active) }
         roots.forEach { visit(it, depth = 0, labelTaken = false, inside = null) }
+        val texts = found.filter { it.kind != FIELD && it.partOf == null && it.label.isNotEmpty() && !it.node.isClickable }.map { Text(it.id, it.path, it.label) }
+        found.filter { it.kind != FIELD && Risk.isPlainYes(it.label) }.forEach { it.question = questionAround(it.id, it.path, texts) }
 
         val areas = windows
             .filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
@@ -196,6 +250,7 @@ class ScreenReader(private val service: AccessibilityService) {
         if (refreshNodes && !node.refresh()) return
         if (!node.isVisibleToUser) return
 
+        val place = visited
         val actionable = node.isClickable || node.isLongClickable || node.isEditable || node.isCheckable
         val own = ownLabel(node)
         val borrowed = if (actionable && own.isEmpty()) descendantText(node) else ""
@@ -206,18 +261,23 @@ class ScreenReader(private val service: AccessibilityService) {
         if (worthListing) {
             val bounds = Rect().also(node::getBoundsInScreen)
             if (bounds.intersect(screen) && bounds.width() > 2 && bounds.height() > 2) {
-                val element = UiElement(found.size + 1, node, bounds, kind(node), label, states(node), inside.takeUnless { node.isClickable })
+                val element = UiElement(
+                    found.size + 1, node, bounds, kind(node), label, states(node), inside.takeUnless { node.isClickable },
+                    Risk.codeName(node.viewIdResourceName), isSecret(node), path.toList(),
+                )
                 found += element
                 if (node.isClickable) button = element
             }
         }
+        path += place
         for (i in 0 until node.childCount) {
             node.getChild(i)?.let { visit(it, depth + 1, labelTaken || borrowed.isNotEmpty(), button) }
         }
+        path.removeAt(path.lastIndex)
     }
 
     private fun ownLabel(node: AccessibilityNodeInfo): String {
-        if (node.isPassword) return clean(node.hintText ?: node.contentDescription ?: "password")
+        if (isSecret(node)) return clean(node.hintText ?: node.contentDescription).ifEmpty { "password" }
         val text = clean(node.text)
         val description = clean(node.contentDescription)
         return when {
@@ -259,13 +319,13 @@ class ScreenReader(private val service: AccessibilityService) {
         if (node.isCheckable) add(if (node.isChecked) "on" else "off")
         if (node.isSelected) add("selected")
         if (node.isFocused && node.isEditable) add("focused")
-        if (node.isPassword) add("password")
+        if (isSecret(node)) add("password")
         if (!node.isEnabled) add("disabled")
         if (node.isScrollable && node.isClickable) add("scrollable")
     }
 
     private fun clean(text: CharSequence?): String {
-        val flat = text?.toString()?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+        val flat = Untrusted.oneLine(text?.toString().orEmpty())
         return if (flat.length > MAX_LABEL) flat.take(MAX_LABEL) + "…" else flat
     }
 
@@ -274,5 +334,31 @@ class ScreenReader(private val service: AccessibilityService) {
         private const val MAX_DEPTH = 60
         private const val MAX_NODES = 4_000
         private const val MAX_LABEL = 1_000 // The model is sent less than this, but the checks need to see prices near the end.
+        private const val MAX_QUESTION = 300
+
+        /** @param order counts from the top of the screen's contents to the end. */
+        internal class Text(val order: Int, val path: List<Int>, val text: String)
+
+        /**
+         * The text around a button: as much as there can be in one question. In a dialog that is all of it. On a full page
+         * it is what shares a small container with the button. Browsers often don't tell what those are, and then it is
+         * what comes just before the button.
+         */
+        internal fun questionAround(order: Int, path: List<Int>, texts: List<Text>): String {
+            var question = ""
+            for (size in path.size downTo 1) {
+                val container = path.take(size)
+                val inside = texts.filter { it.path.take(size) == container }
+                val length = inside.sumOf { it.text.length + 1 }
+                if (length > MAX_QUESTION) return question.ifEmpty { nearest(order, inside) }
+                question = inside.joinToString(" ") { it.text }
+            }
+            return question
+        }
+
+        private fun nearest(order: Int, texts: List<Text>): String {
+            val (before, after) = texts.partition { it.order < order }
+            return (before.joinToString(" ") { it.text }.takeLast(MAX_QUESTION) + " " + after.joinToString(" ") { it.text }.take(MAX_QUESTION / 3)).trim()
+        }
     }
 }

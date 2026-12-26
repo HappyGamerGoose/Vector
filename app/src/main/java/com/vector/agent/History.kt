@@ -7,14 +7,36 @@ package com.vector.agent
  * @param summary the step in a few words, for when the full version has to go.
  * @param keep for what the owner said, which counts for the whole task.
  */
-class Turn(val action: String, val summary: String, var result: String, val keep: Boolean = false)
+class Turn(action: String, summary: String, result: String, val keep: Boolean = false) {
+    val action = tidy(action, MAX_ACTION)
+    val summary = tidy(summary, MAX_SUMMARY)
+    var result = tidy(result, MAX_RESULT)
+        private set
+
+    fun addNote(note: String) {
+        result = "$result $note"
+    }
+
+    private companion object {
+        const val MAX_ACTION = 1_500
+        const val MAX_SUMMARY = 300
+        const val MAX_RESULT = 1_500
+
+        /** The model and the screen have a say in these texts, so they mustn't look like lines of their own, or like tags. */
+        fun tidy(text: String, longest: Int): String {
+            val line = Prompt.withoutTags(Untrusted.oneLine(text))
+            return if (line.length > longest) line.take(longest) + "…" else line
+        }
+    }
+}
 
 /**
  * What the model is told about the task so far.
  *
  * The model remembers nothing between steps, so everything is sent again each time. Were it all kept, a long task would
  * outgrow what a model can read, and each step would cost more than the last. So only the latest steps are given in
- * full, older ones get a line each, and the oldest of those go. What must last is in the notes that the model keeps.
+ * full, older ones get a line each, and the oldest of those go. What the owner said goes last, and what must last longer
+ * is in the notes that the model keeps.
  *
  * Steps are shortened several at a time. In between, the text only grows at its end, which lets a server reuse the work
  * it did on the part before.
@@ -26,6 +48,7 @@ class History {
     private val recent = ArrayList<Turn>()
     private var maxRecent = 30
     private var maxOlder = 120
+    private var maxKept = 40
     private var dropped = 0
 
     var notes = ""
@@ -42,7 +65,7 @@ class History {
     /** Null or blank leaves them as they are, since a model that has nothing to add often sends an empty text. */
     fun takeNotes(text: String?) {
         if (text.isNullOrBlank()) return
-        val new = text.trim()
+        val new = Untrusted.visible(text).trim()
         notes = if (new.length <= MAX_NOTES) new else new.take(MAX_NOTES) + "… (cut off: notes can be $MAX_NOTES characters at most)"
     }
 
@@ -52,6 +75,7 @@ class History {
         // From what there is now, because the limits may be far from reached.
         maxRecent = (minOf(maxRecent, recent.size) / 2).coerceAtLeast(MIN_RECENT)
         maxOlder = (minOf(maxOlder, older.size + recent.size) / 2).coerceAtLeast(MIN_RECENT)
+        maxKept = (maxKept / 2).coerceAtLeast(MIN_RECENT)
         tidy()
         return true
     }
@@ -65,7 +89,7 @@ class History {
         }
         if (older.size > maxOlder) {
             val leaving = older.size - maxOlder * 2 / 3
-            val kept = older.take(leaving).filter { it.keep }
+            val kept = older.take(leaving).filter { it.keep }.takeLast(maxKept)
             val rest = older.drop(leaving)
             dropped += leaving - kept.size
             older.clear()
@@ -74,10 +98,7 @@ class History {
         }
     }
 
-    private fun shorten(turn: Turn): String {
-        val result = turn.result.replace(Regex("\\s+"), " ")
-        return "${turn.summary} → ${if (turn.keep) result.take(MAX_KEPT) else result.take(MAX_RESULT)}"
-    }
+    private fun shorten(turn: Turn) = "${turn.summary} → ${turn.result.take(if (turn.keep) MAX_KEPT else MAX_RESULT)}"
 
     override fun toString() = buildString {
         if (isEmpty) appendLine("No steps taken yet.")

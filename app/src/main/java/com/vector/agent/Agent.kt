@@ -20,8 +20,10 @@ import kotlin.math.hypot
 class Agent(
     private val service: AgentService,
     private val config: Config,
-    private val task: String,
+    task: String,
 ) : Thread("agent") {
+    /** It may have been pasted from somewhere. */
+    private val task = Untrusted.visible(task)
 
     class Outcome(val state: RunLog.State, val message: String)
 
@@ -31,8 +33,12 @@ class Agent(
     /** A place to touch, and the element there if it is a known one. */
     private class Spot(val x: Int, val y: Int, val element: UiElement?)
 
-    /** What the owner said yes to: pressing things called [names], on a screen with these [amounts] if it is about money. */
-    private class Approval(val names: List<String>, val amounts: List<String>?)
+    /** What the owner said yes to: pressing these [things], on a screen with these [amounts] if it is about money. */
+    private class Approval(val things: List<UiElement>, val amounts: List<String>?) {
+        fun covers(now: UiElement) = things.any {
+            Risk.isStillApproved(it.name, now.risk.name) && Risk.isSameQuestion(it.question, now.risk.question)
+        }
+    }
 
     /** What a screen looks like, for telling whether it has been seen before. */
     private class Look(val words: Int, val picture: IntArray?)
@@ -51,10 +57,26 @@ class Agent(
     /** When the last step began, in the clock that [AgentService.waitUntilSettled] uses. */
     private var actedAt = 0L
 
-    /** Addresses the owner let the agent type, so that pressing enter afterwards doesn't ask again. */
+    /** Everything the owner said: the task, and their answers. */
+    private var ownersWords = this.task
+
+    /** What the owner allowed for the rest of the task: addresses to open, web pages to type on, and apps to press blindly in. */
     private val approvedAddresses = HashSet<String>()
+    private val approvedPages = HashSet<String>()
+    private val approvedApps = HashSet<String>()
+
+    /** Steps the owner said no to, each on the screen it was for. Asking again and again could wear them down. */
+    private val refusedSteps = HashSet<Any>()
+
+    /** What this task has typed itself, which it may also replace. */
+    private val ownTexts = HashSet<String>()
+
+    private var sawOrders = false
 
     @Volatile private var stopped: Outcome? = null
+    @Volatile private var finished = false
+
+    val isWorking: Boolean get() = stopped == null && !finished
 
     /** Safe to call from any thread, and more than once. */
     fun cancel(why: Outcome) {
@@ -92,6 +114,7 @@ class Agent(
         } catch (e: Throwable) { // Running out of memory or stack ends the task too, but shouldn't end the app.
             stopped ?: Outcome(RunLog.State.FAILED, "Something went wrong in the app: $e")
         }
+        finished = true
         RunLog.finish(outcome.state, outcome.message)
         when (outcome.state) {
             RunLog.State.DONE -> overlay.finish("Done", outcome.message)
@@ -153,6 +176,7 @@ class Agent(
         val seen = observe() ?: return null
         previous?.let { if (unchanged(it, seen)) history.last?.addNote("The screen looks the same as before.") }
         previous = seen
+        if (seen.content.orders != null) sawOrders = true
 
         overlay.status("Step ${stepsTaken + 1}", "Thinking")
         val reply = nextReply(seen) ?: return null
@@ -168,7 +192,7 @@ class Agent(
         history.takeNotes(action.notes)
 
         when (action.name) {
-            "done" -> return Outcome(RunLog.State.DONE, action.text("message").ifEmpty { "Finished." })
+            "done" -> return Outcome(RunLog.State.DONE, action.text("message").ifEmpty { "Finished." } + if (sawOrders) "\n\n$CHECK_RESULT" else "")
             "fail" -> return Outcome(RunLog.State.FAILED, action.text("message").ifEmpty { "The model gave up." })
         }
         val description = describe(action, seen)
@@ -183,12 +207,14 @@ class Agent(
         }
         stepsTaken++
         overlay.status("Step $stepsTaken: $description", action.thought)
+        val step = listOf(action.essence(), targetOf(action, seen)?.label, wordsOn(seen))
         val result = try {
-            perform(action, description, seen)
+            if (step in refusedSteps) REFUSED_BEFORE else perform(action, description, seen)
         } catch (e: InterruptedException) {
             if (stopped == null) record(action, description, summary, "The phone was locked during this step, so it may or may not have happened.")
             throw e
         }
+        if (REFUSED in result) refusedSteps += step
         val warning = if (times < REPEATING) "" else
             " You have now done this $times times on this same screen. If it isn't getting you further, try something else."
         record(action, description, summary, result + warning)
@@ -257,23 +283,35 @@ class Agent(
     /** How often this step was taken on this screen lately. Asking the owner something doesn't count. */
     private fun timesTaken(action: AgentAction, seen: Observation): Int {
         if (action.name == "ask" || action.name == "handoff") return 1
-        val words = seen.content.elements.map { it.label.replace(CLOCK, "") to it.states }
         val step = "${action.essence()} on ${targetOf(action, seen)?.label}"
-        return loops.count(Look(words.hashCode(), seen.thumbnail), step, isWait = action.name == "wait")
+        return loops.count(Look(wordsOn(seen), seen.thumbnail), step, isWait = action.name == "wait")
     }
+
+    /** The same for two screens that say the same. */
+    private fun wordsOn(seen: Observation): Int = seen.content.elements.map { it.label.replace(CLOCK, "") to it.states }.hashCode()
 
     /** Null when the owner has none, and the task should carry on as it was. */
     private fun askForAdvice(description: String, times: Int): String? {
         val question = "It has tried this $times times on the same screen: $description.\n\n" +
             "Tell it what to do instead, or leave this empty to let it carry on. $NO_SECRETS"
         val reply = overlay.ask("Is Vector stuck?", question, yes = "Continue", wantsText = true).text.trim()
-        return if (reply.isEmpty()) null else ownersWords(reply)
+        return if (reply.isEmpty()) null else takeAnswer(reply)
     }
 
-    private fun ownersWords(reply: String) = when {
-        reply.isBlank() -> "The owner sent an empty answer."
-        Risk.hasCardNumber(reply) -> "The answer had a card number in it, so it was not passed on. Use \"handoff\" for those."
-        else -> "The owner answered: \"$reply\"."
+    private fun askOwner(question: String): String {
+        if (Risk.isAboutSecret(question)) {
+            return "Not asked. The owner must never tell you a password, PIN, code or card number. Use \"handoff\" so that they enter it themselves."
+        }
+        return takeAnswer(overlay.ask("The model asks", "$question\n\n$NO_SECRETS", yes = "Send", wantsText = true).text)
+    }
+
+    /** What to tell the model about the owner's [reply]. */
+    private fun takeAnswer(reply: String): String {
+        if (reply.isBlank()) return "The owner sent an empty answer."
+        if (Risk.hasCardNumber(reply)) return "The answer had a card number in it, so it was not passed on. Use \"handoff\" for those."
+        ownersWords += "\n$reply"
+        refusedSteps.clear() // They may have changed their mind.
+        return "The owner answered: \"$reply\"."
     }
 
     /** The model must not be able to change its own safeguards, or where the screen is sent. */
@@ -344,7 +382,7 @@ class Agent(
 
     /** Paints over password fields, whose last character Android shows for a moment, before the picture leaves the phone. */
     private fun coverPasswords(image: Bitmap, content: ScreenContent, width: Int, height: Int): Bitmap {
-        val fields = content.elements.filter { it.node.isPassword }
+        val fields = content.elements.filter { it.isSecret }
         if (fields.isEmpty()) return image
         val covered = image.copy(Bitmap.Config.ARGB_8888, true)
         val canvas = Canvas(covered)
@@ -394,10 +432,6 @@ class Agent(
         return difference < 0.005
     }
 
-    private fun Turn.addNote(note: String) {
-        result = "$result $note"
-    }
-
     // --- Doing ---
 
     /** Carries out a step and returns what to tell the model about it. */
@@ -409,6 +443,8 @@ class Agent(
 
     private fun attempt(action: AgentAction, description: String, seen: Observation): String {
         val target = targetOf(action, seen)
+        // Otherwise a step meant for one thing would go to whatever has the focus.
+        if (action.hasUnclearElement) throw StepException("\"element\" must be a number from the list.")
         action.element?.let {
             if (target == null && action.name in TARGETED) throw StepException("There is no element $it on this screen.")
         }
@@ -419,12 +455,18 @@ class Agent(
         val handsOn = action.name in HANDS_ON
         if (handsOn && (Risk.isOwnerOnly(app) || service.isOwnersScreen())) return handOff(OWNERS_PROMPT)
         whyNot(action, target, seen)?.let { return it } // Before bothering the owner with it.
+        if (action.name == "type" && target?.field?.isSecret == true) return handOff(SECRET_FIELD)
+        if (action.name == "type" && Risk.hasCardNumber(action.typedText())) return handOff(CARD_NUMBER)
         val risks = risksOf(action, target, seen)
-        val approval = if (needsApproval(action, target, seen, url, risks)) {
-            if (!approve(description, factsAbout(action, target, seen, url, risks), action.thought)) return REFUSED
+        val doubts = if (config.confirmRisky) doubtsAbout(action, target, seen, url, app) else emptyList()
+        val approval = if (risks.isNotEmpty() || doubts.isNotEmpty() || (config.confirmRisky && action.risky)) {
+            val facts = listOfNotNull("In ${service.appName(app)}.".takeIf { handsOn && app.isNotEmpty() }) + factsAbout(action, target, url, risks) + doubts
+            if (!approve(description, facts.joinToString("\n\n"), action.thought)) return REFUSED
             if (handsOn && service.isOwnersScreen()) return handOff(OWNERS_PROMPT)
-            val names = risks.map { it.riskyLabel() } + listOfNotNull(target?.label)
-            Approval(names, seen.content.amounts.takeIf { seen.content.mentionsMoney || names.any(Risk::isSpending) })
+            if (action.name == "open_url") approvedAddresses += url.orEmpty()
+            if (NOT_DESCRIBED in doubts) approvedApps += app
+            val things = risks.map { it.risk } + listOfNotNull(target)
+            Approval(things, seen.content.amounts.takeIf { seen.content.mentionsMoney || things.any { Risk.isSpending(it.name) } })
         } else {
             null
         }
@@ -446,10 +488,8 @@ class Agent(
                 sleep(((action.number("seconds") ?: 2.0).coerceIn(0.5, MAX_WAIT_S) * 1000).toLong())
                 "Waited."
             }
-            "ask" -> {
-                ownersWords(overlay.ask("Question", "${action.text("question")}\n\n$NO_SECRETS", yes = "Send", wantsText = true).text)
-            }
-            "handoff" -> handOff(action.text("reason").ifEmpty { action.thought })
+            "ask" -> askOwner(action.text("question").trim())
+            "handoff" -> handOff("The model asks you to do this step: “${action.text("reason").trim().ifEmpty { action.thought }}”\n\n$OWN_JUDGEMENT")
             else -> error("Unhandled action ${action.name}")
         }
     }
@@ -492,16 +532,40 @@ class Agent(
         return element.bounds.contains(x2, y2) || abs(x2 - x1) > abs(y2 - y1)
     }
 
-    private fun needsApproval(action: AgentAction, target: UiElement?, seen: Observation, url: String?, risks: List<UiElement>): Boolean {
-        if (risks.isNotEmpty()) return true
-        return config.confirmRisky && when {
-            action.risky -> true
-            action.name == "open_url" -> Risk.isUnexpectedSite(url.orEmpty(), task)
-            // On a screen with too much on it to read, there is no telling what is there.
-            action.name in PRESSES && action.element == null && action.point() != null -> target == null && !seen.content.complete
-            action.name == "swipe" -> swipedRow(action, seen, seen.content) != null
-            else -> false
+    /** Whatever makes a step one that the owner should see first, although nothing it presses is known to be risky. */
+    private fun doubtsAbout(action: AgentAction, target: UiElement?, seen: Observation, url: String?, app: String): List<String> = buildList {
+        if (action.name == "open_url" && url !in approvedAddresses && Risk.isUnexpectedSite(url.orEmpty(), ownersWords)) add(NOT_NAMED)
+        if (action.name == "swipe") swipedRow(action, seen, seen.content)?.let { add("“${it.label}” $ROW_WARNING") }
+        val presses = action.name in PRESSES && (target != null || isInSight(action, seen))
+        when {
+            !presses -> Unit
+            target == null && !seen.content.complete -> add("There is too much on this screen for Vector to check what is there.")
+            isUndescribed(target, seen) -> if (app !in approvedApps) add(NOT_DESCRIBED)
+            action.name != "type" && isNameless(target) && hasUnsentText(seen.content) -> add("This has no name that Vector could check. It may send what is in the text field.")
         }
+        // The model may have fallen for it. Moving around is harmless, but everything else is for the owner to judge.
+        if (presses || action.name == "type" || action.name == "open_url") seen.content.orders?.let { add("Careful: this screen has text that reads like orders to an AI: “$it”. $OWN_JUDGEMENT") }
+    }
+
+    /** True for a place that can be touched. Others are turned down later, without bothering the owner. */
+    private fun isInSight(action: AgentAction, seen: Observation): Boolean {
+        val (x, y) = action.point()?.let { Prompt.toScreen(it, seen, config.coords) } ?: return false
+        return seen.content.keyboard?.contains(x, y) != true
+    }
+
+    /** True where an app doesn't say what it shows, as games do, or only that there is something large, such as a page or a map. */
+    private fun isUndescribed(target: UiElement?, seen: Observation): Boolean {
+        if (target == null) return true
+        val size = target.bounds.width().toDouble() * target.bounds.height() / (seen.screenWidth.toDouble() * seen.screenHeight)
+        return (isNameless(target) && size > 0.12) || (target.kind in NOT_PRESSED && size > 0.33)
+    }
+
+    private fun isNameless(target: UiElement?) = target != null && target.name.isEmpty() && target.partOf?.name.isNullOrEmpty() && target.kind != ScreenReader.FIELD
+
+    /** Not counting searches and addresses. */
+    private fun hasUnsentText(screen: ScreenContent) = screen.elements.any {
+        it.kind == ScreenReader.FIELD && !it.isSecret && service.textIn(it.node).isNotBlank() &&
+            !Risk.isSearchField(fieldName(it.node)) && Risk.typedAddress(it.label) == null
     }
 
     /** What a swipe step would push sideways out of a list, if anything. */
@@ -522,21 +586,23 @@ class Agent(
     }
 
     /** What the title of an approval has no room for. The owner should see all of what they approve. */
-    private fun factsAbout(action: AgentAction, target: UiElement?, seen: Observation, url: String?, risks: List<UiElement>): String {
-        val others = risks.map { it.riskyLabel() }.distinct() - target?.label.orEmpty()
-        val row = if (action.name == "swipe") swipedRow(action, seen, seen.content) else null
+    private fun factsAbout(action: AgentAction, target: UiElement?, url: String?, risks: List<UiElement>): List<String> {
+        val things = risks.map { it.risk }
+        val others = things.map { it.name }.distinct() - target?.name.orEmpty()
+        val field = target?.field?.takeIf { action.name == "type" && action.flag("append") && !it.isSecret }
         return listOfNotNull(
             url?.takeIf { action.name == "open_url" },
-            "“${action.text("text")}”".takeIf { action.name == "type" },
+            "“${field?.let { service.textIn(it.node) }.orEmpty()}${action.text("text")}”".takeIf { action.name == "type" },
             target?.label?.takeIf { it.length > SHORT_LABEL && action.name != "type" }?.let { "“$it”" },
             if (others.isEmpty()) null else "This may press ${others.joinToString { "“$it”" }}.",
-            row?.let { "“${it.label}” $ROW_WARNING" },
-        ).joinToString("\n\n")
+            things.map { it.question }.find { it.isNotEmpty() }?.let { "This answers: “$it”" },
+            things.find { it.label.isNotEmpty() && it.isRiskyInCode() }?.let { "The app’s own name for this button is “${it.codeName}”." },
+        )
     }
 
     private fun handOff(reason: String): String {
         overlay.ask("Your turn", "$reason\nTap Continue when you’ve done it. $DRAG_HINT", yes = "Continue")
-        return "The owner did this step and gave control back."
+        return "The owner was asked to do this step, and gave control back. Check on the screen whether it is done."
     }
 
     private fun freshScreen(seen: Observation) = reader.read(seen.screenWidth, seen.screenHeight, fresh = true)
@@ -579,7 +645,7 @@ class Agent(
         if (service.isLocked()) throw InterruptedException()
         if (now.isCovered(x, y, element, seen.content)) throw StepException(CHANGED)
         val unapproved = now.hits(x, y, element ?: now.at(x, y)).filter(::mustAskAbout)
-            .any { hit -> approval?.names.orEmpty().none { Risk.isStillApproved(it, hit.riskyLabel()) } }
+            .any { approval?.covers(it) != true }
         if (unapproved) throw StepException(CHANGED)
         if (approval?.amounts != null && approval.amounts != now.amounts) throw StepException(NEW_AMOUNT)
     }
@@ -599,28 +665,50 @@ class Agent(
         val text = action.typedText()
         val append = action.flag("append")
         var chosen: UiElement? = null
+        var tapped = false
         if (action.element != null || action.point() != null) {
             val spot = findSpot(action, target, seen, approval)
             chosen = spot.element?.field
             if (chosen?.node?.isFocused != true) {
                 press(spot, action, holdMs = 60)
+                tapped = true
                 sleep(700)
             }
         }
         // Tapping a search box often opens a new screen with the real field, so fall back to whatever has focus.
         val field = chosen?.node?.takeIf { it.refresh() && it.isEditable } ?: service.focusedField()
             ?: return "No text field is active. Tap the field first, then type."
-        if (field.isPassword) return handOff("This is a password field. Type it yourself: Vector never handles passwords.")
-        val whole = (if (append) service.textIn(field) else "") + text
-        if (Risk.hasCardNumber(whole)) return handOff("This looks like a card number. Type it yourself: Vector never handles those.")
-        if (config.confirmRisky && !mayOpen(whole, field, action.thought)) return REFUSED
+        if (service.isLocked()) throw InterruptedException()
+        if (service.isOwnersScreen()) return handOff(OWNERS_PROMPT)
+        // Something else may have opened and taken the focus while the model was thinking.
+        val known = seen.content.windows
+        if (!tapped && known.isNotEmpty() && known.none { it.id == field.windowId }) return CHANGED
+        if (isSecret(field)) return handOff(SECRET_FIELD)
+        val old = service.textIn(field)
+        val whole = (if (append) old else "") + text
+        if (Risk.hasCardNumber(whole)) return handOff(CARD_NUMBER)
+        // When adding to a text, all of it counts, and the card could show that only if it was clear which field it is in.
+        var textApproved = approval != null && (!append || old.isEmpty() || target?.field?.node == field)
+        if (config.confirmRisky) {
+            if (!append && !mayReplace(old, whole, field, action.thought)) return REFUSED
+            if (!mayOpen(whole, field, action.thought)) return REFUSED
+            strangePage(whole, field, seen)?.takeIf { !textApproved }?.let { page ->
+                val what = if (action.submits()) "Type this and press Enter on $page" else "Type this on $page"
+                if (!approve(what, "“$whole”\n\n$PAGE_WARNING", action.thought)) return REFUSED
+                if (service.isOwnersScreen() || !field.refresh()) return CHANGED
+                approvedPages += page
+                textApproved = true
+            }
+        }
         if (!service.typeInto(field, whole, text, append) && !pasteInstead(field, text, append)) return "This field didn't accept the text."
+        val typed = service.textIn(field)
+        ownTexts += typed
         if (!action.submits()) return "Typed."
 
-        val typed = service.textIn(field)
-        if (config.confirmRisky && !action.risky && service.enterMaySend(field)) {
+        if (config.confirmRisky && !textApproved && service.enterMaySend(field)) {
             if (!approve("Send this", "“${typed.ifEmpty { whole }}”", action.thought)) return "Typed, but not sent. $REFUSED"
         }
+        if (service.isLocked()) throw InterruptedException()
         if (service.isOwnersScreen()) return handOff(OWNERS_PROMPT)
         if (!field.refresh() || service.textIn(field) != typed) return "Typed, but not submitted. $CHANGED"
         return if (service.submit(field)) "Typed and submitted." else "Typed, but this field has no enter key. Tap the button for it instead."
@@ -629,8 +717,29 @@ class Agent(
     /** Typing an address in a browser opens it, so the owner is asked about the same ones as for open_url. */
     private fun mayOpen(text: String, field: AccessibilityNodeInfo, thought: String): Boolean {
         val address = Risk.typedAddress(text) ?: return true
-        if (!service.opensAddresses(field, text) || !Risk.isUnexpectedSite(address, task) || address in approvedAddresses) return true
-        return approve("Open ${Risk.siteName(address)}", text, thought).also { if (it) approvedAddresses += address }
+        if (!service.opensAddresses(field, text) || !Risk.isUnexpectedSite(address, ownersWords) || address in approvedAddresses) return true
+        return approve("Open ${Risk.siteName(address)}", "$text\n\n$NOT_NAMED", thought).also { if (it) approvedAddresses += address }
+    }
+
+    /**
+     * What to call the page that [field] is on, if the owner should know that [text] goes there. A page can read what is
+     * typed into it at once, so a page that fools the model could have it type what it saw in another app. Null if all of
+     * the text came from the owner, or the site did, or they have allowed this page before.
+     */
+    private fun strangePage(text: String, field: AccessibilityNodeInfo, seen: Observation): String? {
+        if (!service.isOnWebPage(field) || Risk.isOwnersOwn(text, ownersWords)) return null
+        val sites = service.sitesAround(field, freshScreen(seen))
+        val strange = sites.filter { Risk.isUnexpectedSite("https://$it", ownersWords) }
+        if (sites.isNotEmpty() && strange.isEmpty()) return null
+        val page = strange.joinToString(" / ") { Risk.siteName("https://$it") }.ifEmpty { "a web page in ${service.appName(field.packageName.toString())}" }
+        return page.takeIf { it !in approvedPages }
+    }
+
+    /** A note, or a draft, that the owner wrote themselves would be gone. */
+    private fun mayReplace(old: String, new: String, field: AccessibilityNodeInfo, thought: String): Boolean {
+        if (old.length < LONG_TEXT || old in ownTexts || new.startsWith(old) || Risk.isSearchField(fieldName(field))) return true
+        if (Risk.typedAddress(old) != null && service.opensAddresses(field, old)) return true
+        return approve("Replace the text here", "This text would be lost: “$old”\n\nThe new text: “$new”", thought)
     }
 
     /** Some fields on Android 11 and 12 take only pasted text. That is up to the owner, because it costs them what they copied. */
@@ -670,7 +779,7 @@ class Agent(
         }
         val row = if (config.confirmRisky) pushedRow() else null
         if (row != null) {
-            if (!approve("Swipe sideways here", "“${row.label}” $ROW_WARNING", action.thought)) return REFUSED
+            if (!approve("Swipe sideways here", "In ${service.appName(row.node.packageName.toString())}.\n\n“${row.label}” $ROW_WARNING", action.thought)) return REFUSED
             if (service.isOwnersScreen()) return handOff(OWNERS_PROMPT)
             if (pushedRow()?.label != row.label) return CHANGED
         }
@@ -713,15 +822,16 @@ class Agent(
     }
 
     private fun describe(action: AgentAction, seen: Observation): String {
-        val label = shorten(targetOf(action, seen)?.label.orEmpty())
-        val target = if (label.isEmpty()) "the screen" else "“$label”"
+        val element = targetOf(action, seen)
+        val name = shorten(element?.name.orEmpty())
+        val target = if (name.isNotEmpty()) "“$name”" else if (element == null) "the screen" else "something without a name"
         return when (action.name) {
-            "open_app" -> "Open ${action.text("name")}"
+            "open_app" -> "Open ${shorten(Untrusted.oneLine(action.text("name")))}"
             "open_url" -> "Open ${Risk.siteName(action.webAddress() ?: action.text("url"))}"
             "tap" -> "Tap $target"
             "long_press" -> "Press and hold $target"
             "type" -> "Type “${shorten(action.typedText())}”" + if (action.submits()) " and press Enter" else ""
-            "scroll" -> "Scroll ${action.text("direction").ifEmpty { "down" }}"
+            "scroll" -> "Scroll ${shorten(Untrusted.oneLine(action.text("direction"))).ifEmpty { "down" }}"
             "swipe" -> if (isSideways(action)) "Swipe sideways" else "Swipe"
             "back" -> "Go back"
             "home" -> "Go to the home screen"
@@ -761,9 +871,11 @@ class Agent(
         private val CLOCK = Regex("\\d{1,2}:\\d{2}(:\\d{2})?")
         private const val THUMB = 32
         private const val SHORT_LABEL = 40
+        private const val LONG_TEXT = 100
         private const val MIN_SWIPE_DP = 48
         private val PRESSES = setOf("tap", "long_press", "type")
-        private val HANDS_ON = PRESSES + "swipe"
+        private val NOT_PRESSED = setOf("scroll area", "image", "text")
+        private val HANDS_ON = PRESSES + "swipe" + "scroll"
         private val TARGETED = PRESSES + "scroll"
         private const val CHANGED = "The screen changed before this step, so nothing was touched. Look again."
         private const val NEW_AMOUNT = "An amount on the screen changed after the owner was asked, so nothing was touched. Look again. " +
@@ -773,7 +885,17 @@ class Agent(
         private const val NO_SECRETS = "The model sees your answer, so don’t give it passwords or codes."
         private const val TRY_AGAIN = "Tap Continue to try again, or Stop to end the task."
         private const val DRAG_HINT = "Drag this card if it’s in the way."
+        private const val SECRET_FIELD = "This field is for a password, a code or the like. If that fits what you asked for, fill it in yourself: Vector never does that."
+        private const val CARD_NUMBER = "This looks like a card number. If that fits what you asked for, type it yourself: Vector never handles those."
+        private const val NOT_NAMED = "You didn’t name this site in your task."
+        private const val NOT_DESCRIBED = "The app doesn’t say what is there, so Vector can’t check it. If you allow this, " +
+            "Vector won’t ask again about such places in this app during this task."
+        private const val PAGE_WARNING = "A web page can read what is typed into it at once, even if nothing is sent. " +
+            "If you allow this, Vector won’t ask again before typing there during this task."
+        private const val OWN_JUDGEMENT = "Go along with this only if it fits what you asked for."
+        private const val CHECK_RESULT = "Vector came across text that reads like orders to an AI during this task. Check that the result is right."
         private const val REFUSED = "The owner said no to this step. Don't try it again; find another way or finish."
+        private const val REFUSED_BEFORE = "The owner has already said no to this on this screen, so they weren't asked again. Do something else, or finish."
         val STOPPED = Outcome(RunLog.State.STOPPED, "You stopped this task.")
         val NEW_SETTINGS = Outcome(RunLog.State.STOPPED, "You changed the settings, so this task stopped. Start it again to use them.")
     }
