@@ -51,10 +51,12 @@ It also never types into password fields, sends nothing from apps that forbid sc
 
 ## Install
 
-1. Download the APK from the [latest release](https://github.com/HappyGamerGoose/Vector/releases/latest).
-2. Open it on your phone, or install it over USB with `adb install Vector-1.0.apk`.
+Install Vector from a computer. In some countries Google Play Protect blocks it if you open the APK on the phone itself, because it uses Android's Accessibility service. [More about that and other warnings](docs/android-warnings.md).
 
-Android is wary of any app that can control the screen, and may warn about this one or block it. [What to do about that](docs/android-warnings.md).
+1. On the computer, download the APK from the [latest release](https://github.com/HappyGamerGoose/Vector/releases/latest) and get Google's [platform tools](https://developer.android.com/tools/releases/platform-tools), which include `adb`.
+2. On the phone, open **Settings > About phone** and tap **Build number** seven times. Then turn on **USB debugging** in **Developer options**.
+3. Connect the phone by USB, accept the prompt on it, and run `adb install Vector-1.0.apk`.
+4. Turn **USB debugging** off again.
 
 ## Set up
 
