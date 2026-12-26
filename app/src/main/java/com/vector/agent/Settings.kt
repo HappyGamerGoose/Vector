@@ -17,12 +17,11 @@ class Config(
     val apiKey: String,
     val model: String,
     val coords: CoordStyle,
-    val maxSteps: Int,
     val confirmRisky: Boolean,
 ) {
     // Not a data class, because that would put the key in toString().
     fun isSameAs(other: Config) = endpoint == other.endpoint && apiKey == other.apiKey && model == other.model &&
-        coords == other.coords && maxSteps == other.maxSteps && confirmRisky == other.confirmRisky
+        coords == other.coords && confirmRisky == other.confirmRisky
 }
 
 class Settings(context: Context) {
@@ -53,10 +52,6 @@ class Settings(context: Context) {
         get() = CoordStyle.entries.find { it.name == prefs.getString("coords", null) }
         set(value) = prefs.edit().putString("coords", value?.name).apply()
 
-    var maxSteps: Int
-        get() = prefs.getInt("maxSteps", 40)
-        set(value) = prefs.edit().putInt("maxSteps", value.coerceIn(1, 200)).apply()
-
     var confirmRisky: Boolean
         get() = prefs.getBoolean("confirmRisky", true)
         set(value) = prefs.edit().putBoolean("confirmRisky", value).apply()
@@ -72,7 +67,7 @@ class Settings(context: Context) {
     fun config(): Config? {
         val endpoint = Endpoint.resolve(apiUrl, format)?.takeUnless { it.exposed } ?: return null
         val model = model.ifEmpty { return null }
-        return Config(endpoint, apiKey, model, coords ?: guessCoords(model), maxSteps, confirmRisky)
+        return Config(endpoint, apiKey, model, coords ?: guessCoords(model), confirmRisky)
     }
 
     companion object {

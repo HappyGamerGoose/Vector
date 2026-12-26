@@ -11,7 +11,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.viewModels
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
@@ -47,7 +46,6 @@ class SettingsModel(app: Application) : AndroidViewModel(app) {
     val name = TextFieldState(settings.model)
     var format by mutableStateOf(settings.format)
     var coords by mutableStateOf(settings.coords)
-    var maxSteps by mutableIntStateOf(settings.maxSteps)
     var confirmRisky by mutableStateOf(settings.confirmRisky)
 
     private var lastTest by mutableStateOf<Test?>(null)
@@ -68,7 +66,6 @@ class SettingsModel(app: Application) : AndroidViewModel(app) {
         settings.model = name.text.toString()
         settings.format = format
         settings.coords = coords
-        settings.maxSteps = maxSteps
         settings.confirmRisky = confirmRisky
         AgentService.instance?.settingsChanged()
     }

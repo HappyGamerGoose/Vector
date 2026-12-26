@@ -9,7 +9,7 @@ class NetworkRuleTest {
     @Test fun refusesUnencryptedRequestsThatLeaveTheLocalNetwork() {
         listOf("1.1.1.1", "16843009").forEach { host ->
             val endpoint = Endpoint("http://$host/v1/chat/completions", host, ApiFormat.OPENAI, exposed = false)
-            val config = Config(endpoint, "key", "model", CoordStyle.PIXELS, maxSteps = 1, confirmRisky = true)
+            val config = Config(endpoint, "key", "model", CoordStyle.PIXELS, confirmRisky = true)
             val error = assertThrows(ApiException::class.java) { VlmClient(config).complete("", "", null) }
             assertTrue(error.message, error.message!!.contains("needs an https address"))
         }

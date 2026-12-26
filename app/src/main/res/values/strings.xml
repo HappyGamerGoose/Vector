@@ -84,12 +84,6 @@
     <string name="approvals_off_detail">Vector could then send messages, spend money or delete things without checking with you. It still asks when it recognises a step that installs an app or changes a security setting.</string>
     <string name="approvals_keep">Keep asking</string>
     <string name="approvals_off">Stop asking</string>
-    <string name="steps_label">Step limit</string>
-    <string name="steps_detail">A task that isn’t finished by then ends.</string>
-    <plurals name="steps_value">
-        <item quantity="one">%1$d step</item>
-        <item quantity="other">%1$d steps</item>
-    </plurals>
 
     <string name="compatibility">Compatibility</string>
     <string name="format_label">API format</string>

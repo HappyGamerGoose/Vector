@@ -31,7 +31,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SecureTextField
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SelectableDropdownMenuItem
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -41,7 +40,6 @@ import androidx.compose.material3.TextFieldColors
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TwoRowsTopAppBar
-import androidx.compose.material3.rememberSliderState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -55,7 +53,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -67,15 +64,10 @@ import androidx.compose.ui.semantics.isSensitiveData
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import kotlin.math.abs
-import kotlin.math.roundToInt
-
-private val STEP_LIMITS = listOf(5, 10, 15, 20, 30, 40, 60, 80, 100, 150, 200)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -121,10 +113,7 @@ fun SettingsScreen(model: SettingsModel, onBack: () -> Unit) {
             Connection(model)
 
             SectionTitle(stringResource(R.string.behaviour))
-            Rows {
-                AskFirst(model)
-                StepLimit(model)
-            }
+            Rows { AskFirst(model) }
 
             SectionTitle(stringResource(R.string.compatibility))
             Rows {
@@ -283,7 +272,7 @@ private fun AskFirst(model: SettingsModel) {
     SegmentedListItem(
         checked = model.confirmRisky,
         onCheckedChange = { on -> if (on) model.confirmRisky = true else leaving = true },
-        shapes = rowShapes(0, 2),
+        shapes = rowShapes(0, 1),
         trailingContent = { Switch(model.confirmRisky, onCheckedChange = null) },
         supportingContent = { Text(stringResource(R.string.confirm_detail)) },
         colors = rowColors(),
@@ -308,41 +297,6 @@ private fun AskFirst(model: SettingsModel) {
         },
         dismissButton = {
             TextButton({ leaving = false }, shapes = ButtonDefaults.shapes()) { Text(stringResource(R.string.approvals_keep)) }
-        },
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun StepLimit(model: SettingsModel) {
-    val title = stringResource(R.string.steps_label)
-    val value = pluralStringResource(R.plurals.steps_value, model.maxSteps, model.maxSteps)
-    val closest = STEP_LIMITS.indices.minBy { abs(STEP_LIMITS[it] - model.maxSteps) }
-    val slider = rememberSliderState(closest.toFloat(), STEP_LIMITS.size - 2, 0f..STEP_LIMITS.lastIndex.toFloat())
-    SegmentedListItem(
-        shapes = rowShapes(1, 2),
-        colors = rowColors(),
-        supportingContent = {
-            Column {
-                Text(stringResource(R.string.steps_detail))
-                Slider(
-                    state = slider,
-                    onValueChange = {
-                        slider.value = it
-                        model.maxSteps = STEP_LIMITS[it.roundToInt()]
-                    },
-                    modifier = Modifier.padding(top = 8.dp).semantics {
-                        contentDescription = title
-                        stateDescription = value
-                    },
-                )
-            }
-        },
-        content = {
-            Row {
-                Text(title, Modifier.weight(1f))
-                Text(value, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMediumEmphasized)
-            }
         },
     )
 }

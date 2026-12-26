@@ -125,6 +125,7 @@ class Overlay(private val service: AgentService) {
     }
 
     private fun show(message: CardMessage) {
+        if (card == null && service.isLocked()) return service.phoneLocked()
         this.message = message
         if (card == null) create()
         setFlag(LayoutParams.FLAG_KEEP_SCREEN_ON, true)

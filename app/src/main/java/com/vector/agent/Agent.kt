@@ -34,10 +34,19 @@ class Agent(
     /** What the owner said yes to: pressing things called [names], on a screen with these [amounts] if it is about money. */
     private class Approval(val names: List<String>, val amounts: List<String>?)
 
-    private val client = VlmClient(config)
+    /** What a screen looks like, for telling whether it has been seen before. */
+    private class Look(val words: Int, val picture: IntArray?)
+
     private val reader = ScreenReader(service)
     private val overlay = service.overlay
-    private val history = ArrayList<Turn>()
+    private val history = History()
+    private val loops = LoopCheck<Look> { a, b -> a.words == b.words && samePicture(a.picture, b.picture) }
+
+    /** The screen on which the last step was taken. Null if it may have changed for other reasons since. */
+    private var previous: Observation? = null
+    private var stepsTaken = 0
+    private var badReplies = 0
+    private var failures = 0
 
     /** When the last step began, in the clock that [AgentService.waitUntilSettled] uses. */
     private var actedAt = 0L
@@ -51,18 +60,18 @@ class Agent(
     fun cancel(why: Outcome) {
         if (stopped != null || !isAlive) return
         stopped = why
-        client.cancel()
         interrupt()
+    }
+
+    /** For when the phone gets locked. Whatever is going on is broken off, and [waitForOwner] takes over. */
+    fun pause() {
+        if (stopped == null && isAlive) interrupt()
     }
 
     fun uses(other: Config?): Boolean = other != null && config.isSameAs(other)
 
     override fun run() {
-        try {
-            ONE_AT_A_TIME.acquire() // Otherwise the last words of a run that is winding down would land on this one's card.
-        } catch (_: InterruptedException) {
-            return
-        }
+        ONE_AT_A_TIME.acquireUninterruptibly() // Otherwise the last words of a run that is winding down would land on this one's card.
         try {
             runTask()
         } finally {
@@ -71,15 +80,15 @@ class Agent(
     }
 
     private fun runTask() {
+        if (stopped != null) return
         RunLog.start(task)
         overlay.status("Starting", task)
         val outcome = try {
-            service.goHome()
             work()
         } catch (e: ApiException) {
             stopped ?: Outcome(RunLog.State.FAILED, e.message.orEmpty())
         } catch (_: InterruptedException) {
-            stopped ?: if (service.isLocked()) LOCKED else STOPPED
+            stopped ?: STOPPED
         } catch (e: Throwable) { // Running out of memory or stack ends the task too, but shouldn't end the app.
             stopped ?: Outcome(RunLog.State.FAILED, "Something went wrong in the app: $e")
         }
@@ -92,62 +101,141 @@ class Agent(
         service.taskEnded(this)
     }
 
+    /** Goes on for as long as it takes. Only the model or the owner ends a task that is under way. */
     private fun work(): Outcome {
-        var badReplies = 0
-        var previous: Observation? = null
-        for (step in 1..config.maxSteps) {
-            service.waitUntilSettled(actedAt)
-            if (service.isLocked()) return LOCKED
-            if (service.ownAppInFront()) {
-                leaveOwnApp()
-                continue
+        var started = false
+        while (true) {
+            try {
+                if (!started) service.goHome()
+                started = true
+                step()?.let { return it }
+            } catch (e: InterruptedException) {
+                if (stopped != null) throw e
+                waitForOwner()
             }
-            if (service.screenIsHidden()) {
-                leaveToOwner(
-                    "Vector can’t see this screen",
-                    "Android hides it, or it is still loading. If it asks you something, answer it yourself, then tap Continue.",
-                )
-                continue
-            }
-            val seen = observe() ?: continue
-            previous?.let { if (unchanged(it, seen)) history.lastOrNull()?.addNote("The screen looks the same as before.") }
-            previous = seen
-
-            overlay.status("Step $step", "Thinking")
-            val prompt = Prompt.user(task, history, seen, config.coords, step, config.maxSteps)
-            val reply = askModel(prompt, seen.jpeg)
-            stopped?.let { return it }
-            if (service.isLocked()) return LOCKED
-
-            val action = try {
-                AgentAction.parse(reply)
-            } catch (e: BadReplyException) {
-                if (++badReplies >= MAX_BAD_REPLIES) {
-                    return Outcome(
-                        RunLog.State.FAILED,
-                        "The model didn’t answer in the format this app needs. A stronger vision model may work. It said: ${reply.trim().take(200)}",
-                    )
-                }
-                history += Turn(reply.trim().take(300), "Not understood: ${e.message} Reply with only the JSON object.")
-                continue
-            }
-            badReplies = 0
-
-            when (action.name) {
-                "done" -> return Outcome(RunLog.State.DONE, action.text("message").ifEmpty { "Finished." })
-                "fail" -> return Outcome(RunLog.State.FAILED, action.text("message").ifEmpty { "The model gave up." })
-            }
-            val description = describe(action, seen)
-            overlay.status("Step $step: $description", action.thought)
-            val result = perform(action, description, seen)
-            history += Turn(action.toJson(), result)
-            RunLog.add(RunLog.Entry(description, action.thought, result))
         }
-        return Outcome(RunLog.State.FAILED, "Stopped after ${config.maxSteps} steps without finishing. You can raise the limit in Settings.")
+    }
+
+    /**
+     * While the phone is locked nothing is looked at, sent or touched. Afterwards the owner has to say that the task may
+     * go on, because by then they may be using the phone for something else.
+     */
+    private fun waitForOwner() {
+        previous = null
+        while (true) {
+            try {
+                while (service.isLocked()) sleep(500)
+                service.phoneUnlocked(this)
+                overlay.ask("Paused", "The phone was locked, so this task waited. Tap Continue to go on with it.\n\n$task", yes = "Continue")
+                break
+            } catch (e: InterruptedException) { // Locked again, or stopped.
+                if (stopped != null) throw e
+            }
+        }
+        history.add(Turn("(paused)", "Paused", "The phone was locked for a while. The screen may be a different one now."))
+    }
+
+    /** One look and one step. Null when the task goes on. */
+    private fun step(): Outcome? {
+        service.waitUntilSettled(actedAt)
+        if (service.isLocked()) throw InterruptedException()
+        if (service.ownAppInFront()) {
+            leaveOwnApp()
+            return null
+        }
+        if (service.screenIsHidden()) {
+            leaveToOwner(
+                "Vector can’t see this screen",
+                "Android hides it, or it is still loading. If it asks you something, answer it yourself, then tap Continue.",
+            )
+            return null
+        }
+        val seen = observe() ?: return null
+        previous?.let { if (unchanged(it, seen)) history.last?.addNote("The screen looks the same as before.") }
+        previous = seen
+
+        overlay.status("Step ${stepsTaken + 1}", "Thinking")
+        val reply = nextReply(seen) ?: return null
+        stopped?.let { return it }
+        if (service.isLocked()) throw InterruptedException()
+
+        val action = try {
+            AgentAction.parse(reply)
+        } catch (e: BadReplyException) {
+            return notUnderstood(reply.trim(), e.message.orEmpty())
+        }
+        badReplies = 0
+        history.takeNotes(action.notes)
+
+        when (action.name) {
+            "done" -> return Outcome(RunLog.State.DONE, action.text("message").ifEmpty { "Finished." })
+            "fail" -> return Outcome(RunLog.State.FAILED, action.text("message").ifEmpty { "The model gave up." })
+        }
+        val description = describe(action, seen)
+        val summary = "$description. ${action.thought.take(MAX_SUMMARY)}"
+        val times = timesTaken(action, seen)
+        if (times >= STUCK) {
+            loops.clear()
+            askForAdvice(description, times)?.let {
+                history.add(Turn(action.toJson(), summary, "Not done again, because it kept leading back here. $it", keep = true))
+                return null
+            }
+        }
+        stepsTaken++
+        overlay.status("Step $stepsTaken: $description", action.thought)
+        val result = try {
+            perform(action, description, seen)
+        } catch (e: InterruptedException) {
+            if (stopped == null) record(action, description, summary, "The phone was locked during this step, so it may or may not have happened.")
+            throw e
+        }
+        val warning = if (times < REPEATING) "" else
+            " You have now done this $times times on this same screen. If it isn't getting you further, try something else."
+        record(action, description, summary, result + warning)
+        return null
+    }
+
+    private fun record(action: AgentAction, description: String, summary: String, result: String) {
+        history.add(Turn(action.toJson(), summary, result, keep = action.name == "ask" || REFUSED in result))
+        RunLog.add(RunLog.Entry(description, action.thought, result))
+    }
+
+    private fun notUnderstood(reply: String, why: String): Outcome? {
+        history.add(Turn(reply.take(300), "(unusable reply)", "Not understood: $why Reply with only the JSON object."))
+        if (++badReplies < MAX_BAD_REPLIES) return null
+        val problem = "The model didn’t answer in the format this app needs."
+        if (stepsTaken == 0) {
+            return Outcome(RunLog.State.FAILED, "$problem A stronger vision model may work. It said: ${reply.take(200)}")
+        }
+        badReplies = 0
+        overlay.ask("The model lost its way", "$problem It said: ${reply.take(200)}\n\n$TRY_AGAIN", yes = "Continue")
+        return null
+    }
+
+    /**
+     * The model's reply to what is on screen. Null when there is none, and time has passed, so the screen has to be looked
+     * at afresh. A task that is under way outlasts trouble with the connection or the server.
+     */
+    private fun nextReply(seen: Observation): String? = try {
+        askModel(Prompt.user(task, history, seen, config.coords), seen.jpeg).also { failures = 0 }
+    } catch (e: ApiException) {
+        previous = null
+        if (!e.tooLong || !history.shrink()) {
+            if (stepsTaken == 0) throw e // Nothing is lost by ending here, and most likely something in Settings is wrong.
+            if (e.temporary && ++failures < MAX_FAILURES) {
+                overlay.status("Waiting for the model", "${e.message} Vector keeps trying.")
+                sleep(RETRY_MS)
+            } else {
+                failures = 0
+                overlay.ask("The model isn’t answering", "${e.message}\n\n$TRY_AGAIN", yes = "Continue")
+            }
+        }
+        null
     }
 
     /** Waits on another thread's request, because connecting can't be interrupted and Stop has to work at once. */
     private fun askModel(prompt: String, jpeg: ByteArray?): String {
+        val client = VlmClient(config)
         val reply = CompletableFuture<String>()
         thread(name = "request") {
             try {
@@ -160,7 +248,32 @@ class Agent(
             reply.get()
         } catch (e: ExecutionException) {
             throw e.cause ?: e
+        } catch (e: InterruptedException) {
+            client.cancel() // Or it would go on sending what was on screen, however long ago that was.
+            throw e
         }
+    }
+
+    /** How often this step was taken on this screen lately. Asking the owner something doesn't count. */
+    private fun timesTaken(action: AgentAction, seen: Observation): Int {
+        if (action.name == "ask" || action.name == "handoff") return 1
+        val words = seen.content.elements.map { it.label.replace(CLOCK, "") to it.states }
+        val step = "${action.essence()} on ${targetOf(action, seen)?.label}"
+        return loops.count(Look(words.hashCode(), seen.thumbnail), step, isWait = action.name == "wait")
+    }
+
+    /** Null when the owner has none, and the task should carry on as it was. */
+    private fun askForAdvice(description: String, times: Int): String? {
+        val question = "It has tried this $times times on the same screen: $description.\n\n" +
+            "Tell it what to do instead, or leave this empty to let it carry on. $NO_SECRETS"
+        val reply = overlay.ask("Is Vector stuck?", question, yes = "Continue", wantsText = true).text.trim()
+        return if (reply.isEmpty()) null else ownersWords(reply)
+    }
+
+    private fun ownersWords(reply: String) = when {
+        reply.isBlank() -> "The owner sent an empty answer."
+        Risk.hasCardNumber(reply) -> "The answer had a card number in it, so it was not passed on. Use \"handoff\" for those."
+        else -> "The owner answered: \"$reply\"."
     }
 
     /** The model must not be able to change its own safeguards, or where the screen is sent. */
@@ -171,13 +284,13 @@ class Agent(
             yes = "Continue",
         )
         service.goHome()
-        history += Turn("(Vector's own screen)", "This app's own screens are off limits. You are back on the home screen.")
+        history.add(Turn("(Vector's own screen)", "Left Vector's own screen", "This app's own screens are off limits. You are back on the home screen."))
     }
 
     /** For screens that can't be seen. Nothing about them is sent to the model. */
     private fun leaveToOwner(title: String, why: String) {
         overlay.ask(title, "$why $DRAG_HINT", yes = "Continue")
-        history += Turn("(protected screen)", "The owner handled a screen you couldn't see.")
+        history.add(Turn("(protected screen)", "Protected screen", "The owner handled a screen you couldn't see."))
     }
 
     // --- Looking ---
@@ -272,8 +385,11 @@ class Agent(
     private fun unchanged(before: Observation, now: Observation): Boolean {
         fun summary(seen: Observation) = seen.content.elements.map { Triple(it.label, it.bounds, it.states) }
         if (summary(before) != summary(now)) return false
-        val a = before.thumbnail ?: return true
-        val b = now.thumbnail ?: return true
+        return samePicture(before.thumbnail, now.thumbnail)
+    }
+
+    private fun samePicture(a: IntArray?, b: IntArray?): Boolean {
+        if (a == null || b == null) return true
         val difference = a.indices.sumOf { abs(Color.luminance(a[it]) - Color.luminance(b[it])).toDouble() } / a.size
         return difference < 0.005
     }
@@ -327,17 +443,11 @@ class Agent(
             "notifications" -> global(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
             "quick_settings" -> global(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
             "wait" -> {
-                sleep(((action.number("seconds") ?: 2.0).coerceIn(0.5, 30.0) * 1000).toLong())
+                sleep(((action.number("seconds") ?: 2.0).coerceIn(0.5, MAX_WAIT_S) * 1000).toLong())
                 "Waited."
             }
             "ask" -> {
-                val question = "${action.text("question")}\n\nThe model sees your answer, so don’t give it passwords or codes."
-                val reply = overlay.ask("Question", question, yes = "Send", wantsText = true).text
-                when {
-                    reply.isEmpty() -> "The owner sent an empty answer."
-                    Risk.hasCardNumber(reply) -> "The answer had a card number in it, so it was not passed on. Use \"handoff\" for those."
-                    else -> "The owner answered: \"$reply\"."
-                }
+                ownersWords(overlay.ask("Question", "${action.text("question")}\n\n$NO_SECRETS", yes = "Send", wantsText = true).text)
             }
             "handoff" -> handOff(action.text("reason").ifEmpty { action.thought })
             else -> error("Unhandled action ${action.name}")
@@ -636,6 +746,19 @@ class Agent(
     companion object {
         private val ONE_AT_A_TIME = Semaphore(1)
         private const val MAX_BAD_REPLIES = 3
+
+        /** With the client's own tries, about eight minutes. */
+        private const val MAX_FAILURES = 9
+        private const val RETRY_MS = 30_000L
+        private const val MAX_WAIT_S = 300.0
+
+        /** After how many times the same step on the same screen the model is warned, and the owner is asked. */
+        private const val REPEATING = 4
+        private const val STUCK = 10
+        private const val MAX_SUMMARY = 120
+
+        /** A clock that ticks doesn't make it a different screen. */
+        private val CLOCK = Regex("\\d{1,2}:\\d{2}(:\\d{2})?")
         private const val THUMB = 32
         private const val SHORT_LABEL = 40
         private const val MIN_SWIPE_DP = 48
@@ -647,10 +770,11 @@ class Agent(
             "If it keeps changing, use \"handoff\"."
         private const val ROW_WARNING = "is in a list. Swiping sideways there can archive or delete it."
         private const val OWNERS_PROMPT = "Vector leaves Android’s permission and install prompts to you."
+        private const val NO_SECRETS = "The model sees your answer, so don’t give it passwords or codes."
+        private const val TRY_AGAIN = "Tap Continue to try again, or Stop to end the task."
         private const val DRAG_HINT = "Drag this card if it’s in the way."
         private const val REFUSED = "The owner said no to this step. Don't try it again; find another way or finish."
         val STOPPED = Outcome(RunLog.State.STOPPED, "You stopped this task.")
-        val LOCKED = Outcome(RunLog.State.STOPPED, "The phone was locked, so this task stopped.")
         val NEW_SETTINGS = Outcome(RunLog.State.STOPPED, "You changed the settings, so this task stopped. Start it again to use them.")
     }
 }

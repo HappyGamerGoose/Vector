@@ -4,9 +4,6 @@ import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** One finished step, as shown back to the model. */
-class Turn(val action: String, var result: String)
-
 /** What the model sees on one turn. Coordinates are converted from screen pixels to the model's own scale. */
 class Observation(
     val content: ScreenContent,
@@ -27,6 +24,7 @@ object Prompt {
 
         Reply with one JSON object and nothing else:
         {"thought": "what you see and why this step, in one or two short sentences", "action": "tap", "element": 12}
+        Add "notes": "..." to any step when there is something to remember.
 
         Actions:
         {"action": "open_app", "name": "Clock"}  Opens an installed app. Usually the quickest way to begin.
@@ -37,7 +35,7 @@ object Prompt {
         {"action": "scroll", "direction": "down", "element": 7}  "down" shows what is further down. Also up, left, right. Leave out "element" to scroll the whole screen.
         {"action": "swipe", "x1": 100, "y1": 900, "x2": 100, "y2": 300}
         {"action": "back"}, {"action": "home"}, {"action": "recents"}, {"action": "notifications"}, {"action": "quick_settings"}
-        {"action": "wait", "seconds": 3}  For something that is still loading.
+        {"action": "wait", "seconds": 3}  For something that is still loading. Up to 300, when the task is to watch for something.
         {"action": "ask", "question": "..."}  Asks the owner something and gives you the answer.
         {"action": "handoff", "reason": "..."}  Asks the owner to do a step on the screen themselves, then gives control back.
         {"action": "done", "message": "..."}  Ends the task. Give the result, or the answer to the owner's question.
@@ -46,10 +44,11 @@ object Prompt {
         How to work:
         - Prefer element numbers. Use coordinates only for something in the screenshot that isn't in the list. ${coordinates(coords)}
         - Element numbers change every turn. Use only those from the current list.
-        - You see only the current screen. Put anything you'll need later, such as a price or a code, in "thought": your earlier thoughts are shown back to you.
+        - You see only the current screen, and older steps are shortened and then left out. "notes" is your memory: it is shown back to you on every turn. Put anything you'll need later there, such as a price or a name. New notes replace the old ones, so write out everything that still matters; leave "notes" out to keep them as they are.
+        - A task may take hundreds of steps, and there is no limit. If it has several parts, begin by writing them all into your notes. Keep track there of what is done and what is left, for instance which items of a list you have dealt with.
         - Check that the last step worked before moving on. If it didn't, try something different instead of repeating it.
         - Do what the owner asked and nothing extra. If you need a detail that isn't on the phone, ask.
-        - Before "done", check on screen that the task really is finished.
+        - Before "done", check on screen that the task really is finished, and in your notes that no part is left. Don't stop halfway to report progress.
 
         Safety:
         - Add "risky": true to any step that sends, posts or calls, spends money, deletes something, changes an account or security setting, grants a permission, or is hard to undo. The owner is then asked to approve it.
@@ -63,18 +62,13 @@ object Prompt {
         CoordStyle.THOUSANDTHS -> "Coordinates run from 0 to 1000 across the width (x) and from 0 to 1000 down the height (y)."
     }
 
-    fun user(task: String, history: List<Turn>, seen: Observation, coords: CoordStyle, step: Int, maxSteps: Int) = buildString {
+    /** What changes least comes first. Servers that remember the start of the last request then have less to read. */
+    fun user(task: String, history: History, seen: Observation, coords: CoordStyle) = buildString {
         val now = ZonedDateTime.now()
         appendLine("Task from the owner: $task")
         appendLine()
-        appendLine("It is ${now.format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH))} (${now.zone}). This is step $step of at most $maxSteps.")
-        appendLine()
-        if (history.isEmpty()) {
-            appendLine("No steps taken yet.")
-        } else {
-            appendLine("Steps so far:")
-            history.forEachIndexed { i, turn -> appendLine("${i + 1}. ${turn.action}\n   Result: ${turn.result}") }
-        }
+        appendLine(history)
+        appendLine("It is ${now.format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy, HH:mm", Locale.ENGLISH))} (${now.zone}).")
         appendLine()
         appendLine("<screen app=\"${quote(seen.content.app)}\"${sizeOf(seen, coords)}>")
         if (seen.content.elements.isEmpty()) appendLine("This screen doesn't describe its elements. Work from the screenshot.")

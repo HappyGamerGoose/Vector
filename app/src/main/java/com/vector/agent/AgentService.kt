@@ -90,10 +90,19 @@ class AgentService : AccessibilityService() {
         watchScreen(false)
     }
 
-    /** The card floats above the lock screen too, where anyone could read it or answer a question. */
+    /**
+     * The task waits until the owner is back. The card goes, because it floats above the lock screen too, where anyone
+     * could read it or answer a question.
+     */
     fun phoneLocked() {
-        stopTask(Agent.LOCKED)
+        agent?.pause()
+        watchScreen(false)
         overlay.dismiss()
+    }
+
+    /** Called by [waiting] itself once the phone is unlocked, by which time it may have been stopped. */
+    fun phoneUnlocked(waiting: Agent) = mainExecutor.execute {
+        if (agent === waiting) watchScreen(true)
     }
 
     /** A task keeps the settings it started with, so it has to end for new ones to count. */

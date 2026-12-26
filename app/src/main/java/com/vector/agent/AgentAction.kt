@@ -44,7 +44,15 @@ class AgentAction private constructor(val name: String, val thought: String, pri
         return if (WEB_ADDRESS.containsMatchIn(full)) full.substringBefore(':').lowercase() + ":" + full.substringAfter(':') else null
     }
 
-    fun toJson(): String = args.toString()
+    /** What the model wants to remember. Not part of [toJson], because it is shown back separately. */
+    val notes: String get() = text("notes")
+
+    fun toJson(): String = JSONObject(args.toString()).apply { remove("notes") }.toString()
+
+    /** The same for two steps that do the same thing, however the model explains or numbers them. */
+    fun essence(): String = args.keys().asSequence().toList().sorted()
+        .filter { it !in setOf("thought", "notes", "risky", "element") }
+        .joinToString { "$it=${args.opt(it)}" }
 
     companion object {
         val NAMES = setOf(

@@ -42,7 +42,7 @@ For each step, Vector:
 | <img src="docs/screenshots/ask-before-buying.png" width="230" alt="A card asking whether to tap Buy now, with Don't allow and Allow"> | <img src="docs/screenshots/ignores-page-orders.png" width="230" alt="A card saying a page tried to give orders, which were ignored"> | <img src="docs/screenshots/permission-prompt.png" width="230" alt="A card leaving a camera permission prompt to the owner"> |
 | Sending, paying, deleting, or opening a site you didn't name needs your OK. | This test page told the AI to press "Confirm transfer". The model refused and said so. | Vector can't see or press permission prompts, so nothing can grant itself access. |
 
-It also never types into password fields, sends nothing from apps that forbid screenshots, and stops when the phone locks. The [security design](docs/security-design.md) has the details.
+It also never types into password fields, sends nothing from apps that forbid screenshots, and waits when the phone locks. The [security design](docs/security-design.md) has the details.
 
 > [!IMPORTANT]
 > **During a task, everything on screen goes to the API you connected.** Between tasks nothing is read or sent.
@@ -55,7 +55,7 @@ Install Vector from a computer. In some countries Google Play Protect blocks it 
 
 1. On the computer, download the APK from the [latest release](https://github.com/HappyGamerGoose/Vector/releases/latest) and get Google's [platform tools](https://developer.android.com/tools/releases/platform-tools), which include `adb`.
 2. On the phone, open **Settings > About phone** and tap **Build number** seven times. Then turn on **USB debugging** in **Developer options**.
-3. Connect the phone by USB, accept the prompt on it, and run `adb install Vector-1.0.apk`.
+3. Connect the phone by USB, accept the prompt on it, and run `adb install Vector-1.1.apk`.
 4. Turn **USB debugging** off again.
 
 ## Set up
@@ -70,11 +70,22 @@ Install Vector from a computer. In some countries Google Play Protect blocks it 
 
 Start with something harmless, to see how your model does. The **Screen control** switch on the main page takes Vector's access away again.
 
+## Long tasks
+
+A task can take as many steps as it needs. To get through long ones, Vector:
+
+- lets the model keep notes, such as what is done and what is left, and shows them to it at every step;
+- shortens older steps and then drops them, so that requests stop growing after a while;
+- keeps trying for several minutes when the connection or the API fails, and then asks you instead of giving up;
+- waits when the phone locks, and goes on when you unlock it and tap **Continue**;
+- asks you for advice when it has tried the same thing on the same screen ten times.
+
+Every step is a request to your provider, which may charge for it, and there is no limit on how many a task makes. The card counts the steps, and **Stop** ends the task at any time. The screen has to stay on, so plug the phone in for a long one.
+
 ## If something goes wrong
 
 - **Taps land in the wrong place:** change **How the model gives positions** in Settings.
 - **Vector says it can't see an ordinary screen:** let the screen finish loading and tap **Continue**. Right after an update, stopping the task and starting it again helps.
-- **A task ends too early:** raise the **Step limit** in Settings. Every step is a request to your provider, which may charge for it.
 
 ## Status
 
@@ -99,6 +110,8 @@ Everything is in [`app/src/main/java/com/vector/agent`](app/src/main/java/com/ve
 |---|---|
 | `Agent.kt` | The loop: look, ask the model, act, repeat |
 | `Prompt.kt` | Instructions to the model, and coordinate conversion |
+| `History.kt` | What the model is told about earlier steps, and its notes |
+| `LoopCheck.kt` | Notices when a task goes round in circles |
 | `AgentAction.kt` | Reads the model's reply |
 | `VlmClient.kt`, `Endpoint.kt` | API requests in both formats |
 | `AgentService.kt` | Screenshots, gestures, typing, opening apps |

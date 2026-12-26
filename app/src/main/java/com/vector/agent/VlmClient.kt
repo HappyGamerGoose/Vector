@@ -11,8 +11,19 @@ import java.net.URL
 import java.util.Base64
 import kotlin.concurrent.thread
 
-/** @param waitMs how long the server wants to be left alone before the next try. */
-class ApiException(message: String, val retryable: Boolean = false, val waitMs: Long = 0) : Exception(message)
+/**
+ * @param retryable worth sending again at once.
+ * @param waitMs how long the server wants to be left alone before the next try.
+ * @param temporary may well be over in a while, so a task in progress needn't end.
+ * @param tooLong the model can't read this much.
+ */
+class ApiException(
+    message: String,
+    val retryable: Boolean = false,
+    val waitMs: Long = 0,
+    val temporary: Boolean = retryable,
+    val tooLong: Boolean = false,
+) : Exception(message)
 
 /** Sends one prompt and one image to an OpenAI-compatible or Anthropic endpoint and returns the text reply. */
 class VlmClient(private val config: Config) {
@@ -119,7 +130,7 @@ class VlmClient(private val config: Config) {
             // Its message can contain the key, so don't repeat it.
             throw ApiException("Android can’t use this API URL or key. Check both in Settings.")
         } catch (e: IOException) {
-            if (sent && e is SocketTimeoutException) throw ApiException("$host didn’t answer within $ANSWER_MINUTES minutes.")
+            if (sent && e is SocketTimeoutException) throw ApiException("$host didn’t answer within $ANSWER_MINUTES minutes.", temporary = true)
             throw ApiException("Couldn’t reach $host: ${e.message ?: e.javaClass.simpleName}", retryable = true)
         } finally {
             connection.disconnect()
@@ -160,6 +171,7 @@ class VlmClient(private val config: Config) {
             // An account that has run out of credit also gets a 429, and waiting won't help it.
             retryable = status == 408 || (status == 429 && "insufficient_quota" !in body) || status >= 500,
             waitMs = if (status == 429) limitWait(retryAfter) else 0,
+            tooLong = status in setOf(400, 413, 422) && isTooLong(body),
         )
     }
 
@@ -191,6 +203,7 @@ class VlmClient(private val config: Config) {
                     else -> "The model sent an empty reply."
                 },
                 retryable = refusal.isEmpty() && choice.optString("finish_reason") != "length",
+                temporary = refusal.isEmpty(),
             )
         }
         content
@@ -203,6 +216,7 @@ class VlmClient(private val config: Config) {
             throw ApiException(
                 if (ranOut) "The model ran out of output tokens before answering." else "The model sent an empty reply.",
                 retryable = !ranOut,
+                temporary = true,
             )
         }
     }
@@ -222,8 +236,17 @@ class VlmClient(private val config: Config) {
         }
     }
 
-    private companion object {
-        const val RETRIES = 3
-        const val ANSWER_MINUTES = 5
+    companion object {
+        private const val RETRIES = 3
+        private const val ANSWER_MINUTES = 5
+
+        /** Every provider words it differently. */
+        private val TOO_LONG = Regex(
+            "context.{0,20}(length|window|size|limit)|(prompt|input|request) is too long|too many (input |prompt )?tokens|" +
+                "(maximum|exceed).{0,40}\\btokens",
+            RegexOption.IGNORE_CASE,
+        )
+
+        internal fun isTooLong(error: String) = TOO_LONG.containsMatchIn(error)
     }
 }
