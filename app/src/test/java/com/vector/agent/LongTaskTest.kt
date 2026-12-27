@@ -7,25 +7,93 @@ import org.junit.Test
 
 class LongTaskTest {
     private fun step(n: Int, result: String = "Tapped.", keep: Boolean = false) =
-        Turn("""{"thought":"Price $n","action":"tap","element":$n}""", "Tap “Item $n”. Price $n", result, keep)
+        Turn("Tap “Item $n”", result, facts = "Item $n costs €$n.50", why = "Next is item ${n + 1}", app = "Shop", keep = keep)
+
+    private fun bare(did: String, result: String = "Done.") = Turn(did, result, app = "Shop")
+
+    private fun numbers(text: String) = Regex("^(\\d+)(?:-(\\d+))?\\. ", RegexOption.MULTILINE).findAll(text)
+        .flatMap { it.groupValues[1].toInt()..(it.groupValues[2].ifEmpty { it.groupValues[1] }).toInt() }.toList()
 
     @Test fun aLongTaskDoesNotMakeThePromptGrowForEver() {
         val history = History()
         val sizes = (1..2_000).map { history.add(step(it)); history.toString().length }
-        assertTrue("${sizes.max()}", sizes.max() < 15_000)
+        assertTrue("${sizes.max()}", sizes.max() < 25_000)
         assertTrue(sizes.takeLast(500).max() <= sizes.take(500).max() + 500)
-        assertTrue(history.toString().contains("\n2000. {"))
+        assertTrue(history.toString().contains("\n2000. Facts: \"Item 2000 costs €2000.50\". Step: Tap “Item 2000”."))
         assertEquals("Tapped.", history.last?.result)
     }
 
-    @Test fun theLatestStepsStayInFullAndOlderOnesGetALine() {
+    @Test fun everyStepIsKeptAsTextWithWhatWasSeen() {
         val history = History()
         (1..40).forEach { history.add(step(it)) }
         val text = history.toString()
-        assertTrue(text, text.contains("\n1. Tap “Item 1”. Price 1 → Tapped.\n"))
-        assertTrue(text, text.contains("40. {\"thought\":\"Price 40\""))
-        val numbers = Regex("^(\\d+)\\. ", RegexOption.MULTILINE).findAll(text).map { it.groupValues[1].toInt() }.toList()
-        assertEquals((1..40).toList(), numbers)
+        assertTrue(text, text.contains("\n1. In \"Shop\". Facts: \"Item 1 costs €1.50\". Step: Tap “Item 1”.\n2. Facts: "))
+        assertTrue(text, text.contains("\n40. Facts: \"Item 40 costs €40.50\". Step: Tap “Item 40”. Why: \"Next is item 41\".\n   Result: Tapped.\n"))
+        assertEquals((1..40).toList(), numbers(text))
+    }
+
+    @Test fun onlyTheLatestStepsChangeSoThatServersCanReuseTheRest() {
+        val history = History()
+        (1..20).forEach { history.add(step(it)) }
+        val before = history.toString().lines()
+        history.add(step(21))
+        val after = history.toString().lines()
+        val same = before.zip(after).takeWhile { (a, b) -> a == b }.size
+        assertTrue("$same of ${before.size}", same >= before.size - 3)
+        assertTrue(same > 15)
+    }
+
+    @Test fun stepsWithoutFactsAreFoldedBeforeAnythingIsLost() {
+        val history = History()
+        history.add(step(1))
+        var n = 1
+        // The scrolling between two finds is what takes up the room.
+        while (!history.toString().contains("Nothing to remember")) {
+            repeat(9) { history.add(bare("Scroll down", "Scrolled.")) }
+            history.add(bare("Go back"))
+            n += 11
+            history.add(step(n))
+            assertTrue("$n", n < 2_000)
+        }
+        val text = history.toString()
+        assertTrue(text, text.contains("\n2-11. Nothing to remember. Steps: Scroll down (9 times), Go back.\n"))
+        assertEquals((1..n).toList(), numbers(text))
+        (1..n step 11).forEach { assertTrue("$it", text.contains("Item $it costs €$it.50")) }
+        assertFalse(text.contains("without the oldest"))
+    }
+
+    @Test fun aModelThatNeverSaysWhatItSawKeepsItsReasons() {
+        val history = History()
+        (1..60).forEach { history.add(Turn("Tap “Item $it”", "Tapped.", why = "Item $it costs €$it.50. Next is another")) }
+        assertTrue(history.toString().contains("Why: \"Item 1 costs €1.50. Next is another\""))
+        (61..400).forEach { history.add(Turn("Tap “Item $it”", "Tapped.", why = "Item $it costs €$it.50. Next is another")) }
+        assertFalse(history.toString().contains("Nothing to remember"))
+        assertTrue(history.toString().contains("Item 380 costs €380.50"))
+    }
+
+    @Test fun thePlaceIsNamedWhenItChanges() {
+        val history = History()
+        fun at(app: String, page: String) = history.add(Turn("Tap “Next”", "Tapped.", app = app, page = page))
+        at("Chrome", "example.com/1"); at("Chrome", ""); at("Chrome", "example.com/1"); at("Chrome", "example.com/2"); at("Clock", "")
+        val places = history.toString().lines().filter { it.matches(Regex("\\d+\\. .*")) }.map { it.substringAfter(". ").substringBefore("Step:").trim() }
+        assertEquals(listOf("In \"Chrome\", at \"example.com/1\".", "", "", "At \"example.com/2\".", "In \"Clock\"."), places)
+    }
+
+    @Test fun onlyResultsThatSaySomethingStay() {
+        val history = History()
+        history.add(Turn("Tap “Send”", "Tapped."))
+        history.last?.addNote("The screen looks the same as before.")
+        history.add(Turn("Tap “Next”", "Tapped."))
+        repeat(5) { history.add(step(it)) }
+        val text = history.toString()
+        assertTrue(text, text.contains("\n1. Step: Tap “Send”.\n   Result: Tapped. The screen looks the same as before.\n2. Step: Tap “Next”.\n3. "))
+    }
+
+    @Test fun aLongRunOfEmptyStepsStaysShort() {
+        val history = History()
+        (1..5_000).forEach { history.add(bare(if (it % 2 == 0) "Go back" else "Tap “Refresh”")) }
+        assertTrue(history.toString().length < 25_000)
+        assertEquals((1..5_000).toList(), numbers(history.toString()))
     }
 
     @Test fun whatTheOwnerSaidIsNeverDropped() {
@@ -47,14 +115,18 @@ class LongTaskTest {
         assertTrue(history.notes.length < 6_100)
     }
 
-    @Test fun warnsBeforeShorteningAndNotOtherwise() {
+    @Test fun warnsBeforeStepsAreLeftOutAndNotOtherwise() {
         val history = History()
-        (1..10).forEach { history.add(step(it)) }
-        assertFalse(history.toString().contains("about to be shortened"))
-        (11..30).forEach { history.add(step(it)) }
-        assertTrue(history.toString().contains("about to be shortened"))
-        history.add(step(31))
-        assertFalse(history.toString().contains("about to be shortened"))
+        (1..50).forEach { history.add(step(it)) }
+        assertFalse(history.toString().contains("about to be left out"))
+        var n = 50
+        while (!history.toString().contains("without the oldest")) {
+            val warned = history.toString().contains("about to be left out")
+            history.add(step(++n))
+            if (history.toString().contains("without the oldest")) assertTrue("$n", warned)
+        }
+        assertFalse(history.toString().contains("about to be left out"))
+        assertTrue("$n steps", n > 150)
     }
 
     @Test fun shrinksForModelsThatReadLessButNotForEver() {
@@ -66,7 +138,7 @@ class LongTaskTest {
         var times = 1
         while (history.shrink()) times++
         assertTrue(times < 6)
-        assertTrue(history.toString().contains("200. {"))
+        assertTrue(history.toString().contains("\n200. "))
     }
 
     @Test fun recognisesATooLongRequestInMostWordings() {
@@ -104,8 +176,22 @@ class LongTaskTest {
     @Test fun notesAreReadFromTheReplyAndNotRepeatedInTheSteps() {
         val action = AgentAction.parse("""{"thought":"t","action":"tap","element":3,"notes":"milk bought"}""")
         assertEquals("milk bought", action.notes)
-        assertFalse(action.toJson().contains("milk"))
-        val again = AgentAction.parse("""{"action":"tap","notes":"other","element":4,"thought":"again"}""")
+        assertFalse(action.inFull("Tap “Buy”").contains("milk"))
+        val again = AgentAction.parse("""{"action":"tap","notes":"other","facts":"Milk is €1","element":4,"thought":"again"}""")
+        assertEquals("Milk is €1", again.facts)
         assertEquals(action.essence(), again.essence())
+    }
+
+    @Test fun aStepIsWrittenOutInFullForTheModel() {
+        fun full(json: String, short: String = "…", field: String = "") = AgentAction.parse(json).inFull(short, field)
+        val address = "https://example.com/list?page=2&sort=price-from-low-to-high"
+        assertEquals("Open $address", full("""{"action":"open_url","url":"$address"}"""))
+        assertEquals("Type “Oakfield” into “Vendor” and press Enter", full("""{"action":"type","text":"Oakfield","element":3,"submit":true}""", field = "“Vendor”"))
+        assertEquals("Add “more”", full("""{"action":"type","text":"more","append":true}"""))
+        assertEquals("Ask the owner: “Which one?”", full("""{"action":"ask","question":"Which one?"}"""))
+        assertEquals("Tap “OK”", full("""{"action":"tap","element":3}""", "Tap “OK”"))
+        assertEquals("Tap the screen at (340, 910)", full("""{"action":"tap","x":340,"y":910}""", "Tap the screen"))
+        assertEquals("Swipe at (100, 900) to (100, 300)", full("""{"action":"swipe","x1":100,"y1":900,"x2":100,"y2":300}""", "Swipe"))
+        assertEquals("Wait 3 seconds", full("""{"action":"wait","seconds":3}"""))
     }
 }

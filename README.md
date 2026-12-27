@@ -55,7 +55,7 @@ Install Vector from a computer. In some countries Google Play Protect blocks it 
 
 1. On the computer, download the APK from the [latest release](https://github.com/HappyGamerGoose/Vector/releases/latest) and get Google's [platform tools](https://developer.android.com/tools/releases/platform-tools), which include `adb`.
 2. On the phone, open **Settings > About phone** and tap **Build number** seven times. Then turn on **USB debugging** in **Developer options**.
-3. Connect the phone by USB, accept the prompt on it, and run `adb install Vector-1.4.apk`.
+3. Connect the phone by USB, accept the prompt on it, and run `adb install Vector-1.5.apk`.
 4. Turn **USB debugging** off again.
 
 ### Without a cable
@@ -65,7 +65,7 @@ You still need a computer, but it can reach the phone over Wi-Fi. Use a network 
 1. Do step 1 above. On the phone, tap **Build number** seven times as in step 2, then turn on **Wireless debugging** in **Developer options** instead of USB debugging.
 2. Tap **Wireless debugging** to open it, then **Pair device with pairing code**. On the computer, run `adb pair` followed by the address and port shown with the code, such as `adb pair 192.168.1.20:37099`, and enter the code.
 3. Close the code. Run `adb connect` with the address and port on the **Wireless debugging** screen. The port is a different one.
-4. Run `adb install Vector-1.4.apk`.
+4. Run `adb install Vector-1.5.apk`.
 5. Turn **Wireless debugging** off again.
 
 If `adb` reports more than one device, unplug the USB cable and close any emulator. Android's guide has [more about connecting over Wi-Fi](https://developer.android.com/tools/adb#connect-to-a-device-over-wi-fi).
@@ -86,8 +86,9 @@ Start with something harmless, to see how your model does. The **Screen control*
 
 A task can take as many steps as it needs. To get through long ones, Vector:
 
+- sends only the current screenshot, and turns every past step into a few words of text: where it was, what the model saw there that matters, what it did, and the result. The model writes its part along with the step, so this takes no extra requests;
+- folds steps with nothing to remember together when that text gets long, and then leaves out the oldest, so that requests stop growing. What you said is kept longest;
 - lets the model keep notes, such as what is done and what is left, and shows them to it at every step;
-- shortens older steps and then drops them, so that requests stop growing after a while;
 - keeps trying for several minutes when the connection or the API fails, and then asks you instead of giving up;
 - waits when the phone locks, and goes on when you unlock it and tap **Continue**;
 - asks you for advice when it has tried the same thing on the same screen ten times.
@@ -122,7 +123,7 @@ Everything is in [`app/src/main/java/com/vector/agent`](app/src/main/java/com/ve
 |---|---|
 | `Agent.kt` | The loop: look, ask the model, act, repeat |
 | `Prompt.kt` | Instructions to the model, and coordinate conversion |
-| `History.kt` | What the model is told about earlier steps, and its notes |
+| `History.kt` | Turns past steps into short texts for the model, and keeps its notes |
 | `LoopCheck.kt` | Notices when a task goes round in circles |
 | `PageWatch.kt` | Notices when a browser still describes the page it has left |
 | `AgentAction.kt` | Reads the model's reply |

@@ -31,6 +31,7 @@ Models can be fooled, so the rules that matter are in the app, not in the prompt
 - **Hidden text is removed.** Characters that a person can't see never reach the model, and can't hide in a text you approve.
 - **Quoted orders aren't carried out.** If the model repeats an action from a page next to its own, Vector does neither and asks it again.
 - **Orders to an AI are pointed out.** When the screen has text such as "ignore previous instructions", Vector warns the model, shows you the text, and asks before every press, typed text and link on that screen, except an address that your task has in full. The final card says so as well. It knows the usual wordings in English and the shortest one, "ignore the instructions", in about a dozen other languages.
+- **Copied orders are marked.** What the model writes down about a screen comes back to it as its own words, not as yours. If that has the usual wordings of such orders in it, it is marked as something not to follow.
 - **The model can't speak for Vector.** Its questions, reasons and requests are shown as coming from the model.
 - **The model is told** that everything on the screen is information, that private things stay where they are unless the task says otherwise, and that a no is a no. This helps, but nothing depends on it.
 

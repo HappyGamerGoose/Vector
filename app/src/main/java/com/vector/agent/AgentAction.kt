@@ -47,18 +47,35 @@ class AgentAction private constructor(val name: String, val thought: String, pri
         return if (WEB_ADDRESS.containsMatchIn(full)) full.substringBefore(':').lowercase() + ":" + full.substringAfter(':') else null
     }
 
-    /** What the model wants to remember. Not part of [toJson], because it is shown back separately. */
+    /** What the model wants to remember. */
     val notes: String get() = text("notes")
 
-    fun toJson(): String = try {
-        Untrusted.visible(JSONObject(args.toString()).apply { remove("notes") }.toString())
-    } catch (_: Exception) { // Android reads numbers such as NaN, but can't write them.
-        "{\"action\":\"$name\"}"
+    /** What later steps need from the screen. It is all that the model will know of it by then. */
+    val facts: String get() = text("facts")
+
+    /**
+     * The step for the model to look back on. [description] is for the owner, and short. The model also needs what it can't
+     * see any more, such as the whole address, or what it asked. [field] is the name of the one that was typed into.
+     */
+    fun inFull(description: String, field: String = ""): String = when (name) {
+        "open_url" -> "Open ${text("url").trim()}"
+        "type" -> {
+            val verb = if (flag("append")) "Add" else "Type"
+            "$verb “${typedText()}”${if (field.isEmpty()) "" else " into $field"}${if (submits()) " and press Enter" else ""}"
+        }
+        "ask" -> "Ask the owner: “${text("question").trim()}”"
+        "handoff" -> "Hand over to the owner: “${text("reason").trim()}”"
+        "wait" -> number("seconds")?.let { "Wait ${it.toInt()} seconds" } ?: description
+        "tap", "long_press" -> if (element == null) description + at(point()) else description
+        "swipe" -> "$description${at(point("x1", "y1"))} to${at(point("x2", "y2")).removePrefix(" at")}"
+        else -> description
     }
+
+    private fun at(point: Pair<Double, Double>?) = point?.let { (x, y) -> " at (${x.toInt()}, ${y.toInt()})" }.orEmpty()
 
     /** The same for two steps that do the same thing, however the model explains or numbers them. */
     fun essence(): String = args.keys().asSequence().toList().sorted()
-        .filter { it !in setOf("thought", "notes", "risky", "element") }
+        .filter { it !in setOf("thought", "facts", "notes", "risky", "element") }
         .joinToString { "$it=${args.opt(it)}" }
 
     companion object {

@@ -181,7 +181,7 @@ class Agent(
                 if (stopped != null) throw e
             }
         }
-        history.add(Turn("(paused)", "Paused", "The phone was locked for a while. The screen may be a different one now."))
+        history.add(Turn("(paused)", "The phone was locked for a while. The screen may be a different one now."))
     }
 
     /** One look and one step. Null when the task goes on. */
@@ -232,13 +232,12 @@ class Agent(
             }
         }
         val description = describe(action, seen)
-        val summary = "$description. ${action.thought.take(MAX_SUMMARY)}"
         touchedBlindly = isBlind(action, seen)
         val times = timesTaken(action, seen)
         if (times >= STUCK) {
             loops.clear()
             askForAdvice(description, times)?.let {
-                history.add(Turn(action.toJson(), summary, "Not done again, because it kept leading back here. $it", keep = true))
+                history.add(turnOf(action, description, seen, "Not done again, because it kept leading back here. $it", keep = true))
                 return null
             }
         }
@@ -250,13 +249,13 @@ class Agent(
         val result = try {
             if (step in refusedSteps) REFUSED_BEFORE else perform(action, description, seen)
         } catch (e: InterruptedException) {
-            if (stopped == null) record(action, description, summary, "The phone was locked during this step, so it may or may not have happened.")
+            if (stopped == null) record(action, description, seen, "The phone was locked during this step, so it may or may not have happened.")
             throw e
         }
         if (REFUSED in result) refusedSteps += step
         val warning = if (times < REPEATING) "" else
             " You have now done this $times times on this same screen. If it isn't getting you further, try something else."
-        record(action, description, summary, result + warning)
+        record(action, description, seen, result + warning)
         return null
     }
 
@@ -269,15 +268,30 @@ class Agent(
         return service.screenIsHidden()
     }
 
-    private fun record(action: AgentAction, description: String, summary: String, result: String) {
-        history.add(Turn(action.toJson(), summary, result, keep = action.name == "ask" || REFUSED in result))
+    private fun record(action: AgentAction, description: String, seen: Observation, result: String) {
+        history.add(turnOf(action, description, seen, result, keep = action.name == "ask" || REFUSED in result))
         RunLog.add(RunLog.Entry(description, action.thought, result))
+    }
+
+    /** What stays of a step for the model, once the screenshot and the list of elements are gone. */
+    private fun turnOf(action: AgentAction, description: String, seen: Observation, result: String, keep: Boolean): Turn {
+        val app = seen.content.app
+        val field = if (action.name == "type") targetOf(action, seen)?.takeIf { it.name.isNotEmpty() }?.let(::nameOf) else null
+        return Turn(
+            did = action.inFull(description, field.orEmpty()),
+            result = result,
+            facts = action.facts,
+            why = action.thought,
+            app = service.appName(app).takeIf { it != app }.orEmpty(), // Some, such as the home screen, have no name that Vector can see.
+            page = if (service.isBrowser(app)) addressBar(seen.content)?.substringAfter("://").orEmpty() else "",
+            keep = keep,
+        )
     }
 
     private fun notUnderstood(reply: String, why: String): Outcome? {
         // One that doesn't even try, such as an advert, is no help to the model, and would be sent again with every step.
         val said = if ("\"action\"" in reply) reply.take(300) else "(no action)"
-        history.add(Turn(said, "(unusable reply)", "Not understood: $why Reply with only the JSON object."))
+        history.add(Turn(said, "Not understood: $why Reply with only the JSON object."))
         if (++badReplies < MAX_BAD_REPLIES) return null
         val problem = "The model didn’t answer in the format this app needs."
         if (stepsTaken == 0) {
@@ -385,13 +399,13 @@ class Agent(
             yes = "Continue",
         )
         service.goHome()
-        history.add(Turn("(Vector's own screen)", "Left Vector's own screen", "This app's own screens are off limits. You are back on the home screen."))
+        history.add(Turn("(Vector's own screen)", "This app's own screens are off limits. You are back on the home screen."))
     }
 
     /** For screens that can't be seen. Nothing about them is sent to the model. */
     private fun leaveToOwner(title: String, why: String) {
         overlay.ask(title, "$why $DRAG_HINT", yes = "Continue")
-        history.add(Turn("(protected screen)", "Protected screen", "The owner handled a screen you couldn't see."))
+        history.add(Turn("(protected screen)", "The owner handled a screen you couldn't see."))
     }
 
     // --- Looking ---
@@ -455,9 +469,14 @@ class Agent(
 
     private fun partsOf(screen: ScreenContent) = screen.onPage.map { it.node to it.label }
 
-    private fun addressBar(screen: ScreenContent): String? = (screen.elements - screen.onPage.toSet())
-        .filter { !it.node.isFocused }
-        .firstNotNullOfOrNull { element -> Risk.typedAddress(element.label.removePrefix("hint: "))?.takeIf { '.' in it || "localhost" in it } }
+    /** Null as well while an address is being typed, because then the only ones to be seen are suggestions. */
+    private fun addressBar(screen: ScreenContent): String? {
+        val controls = screen.elements - screen.onPage.toSet()
+        if (controls.any { it.kind == ScreenReader.FIELD && it.node.isFocused }) return null
+        return controls.firstNotNullOfOrNull { element ->
+            Risk.typedAddress(element.label.removePrefix("hint: "))?.takeIf { '.' in it || "localhost" in it }
+        }
+    }
 
     /** True if a browser doesn't say what is on the page that it shows. Some of its own screens have no page, but do say what is on them. */
     private fun isPageMissing(content: ScreenContent, height: Int): Boolean {
@@ -1080,7 +1099,6 @@ class Agent(
 
         /** From which time on the model is told that it is opening an address again. */
         private const val REOPENED = 3
-        private const val MAX_SUMMARY = 120
 
         /** A clock that ticks doesn't make it a different screen. */
         private val CLOCK = Regex("\\d{1,2}:\\d{2}(:\\d{2})?")
