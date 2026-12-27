@@ -20,6 +20,8 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.os.SystemClock
 import android.view.Display
+import android.view.WindowInsets
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -256,22 +258,41 @@ class AgentService : AccessibilityService() {
 
     // --- Touching ---
 
-    fun tap(x: Int, y: Int, holdMs: Long = 60): Boolean =
-        gesture(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, holdMs)
+    /** One part of a touch: the finger stays in a place or moves in a line, for so long. */
+    private class Stroke(val path: Path, val durationMs: Long)
 
-    fun swipe(x1: Int, y1: Int, x2: Int, y2: Int): Boolean = gesture(
+    private fun stay(x: Int, y: Int, durationMs: Long) = Stroke(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, durationMs)
+
+    private fun move(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long) = Stroke(
         Path().apply {
             moveTo(x1.toFloat(), y1.toFloat())
             lineTo(x2.toFloat(), y2.toFloat())
         },
-        durationMs = 450,
+        durationMs,
     )
 
-    private fun gesture(path: Path, durationMs: Long): Boolean {
+    fun tap(x: Int, y: Int, holdMs: Long = 60): Boolean = gesture(stay(x, y, holdMs))
+
+    fun swipe(x1: Int, y1: Int, x2: Int, y2: Int): Boolean = gesture(move(x1, y1, x2, y2, durationMs = 450))
+
+    /** Where a swipe can start without Android taking it for its own gesture for "back" or "home". */
+    fun awayFromEdges(x: Int, y: Int): Pair<Int, Int> {
+        val display = getSystemService(WindowManager::class.java).maximumWindowMetrics
+        val edges = display.windowInsets.getInsets(WindowInsets.Type.systemGestures())
+        val width = display.bounds.width()
+        val height = display.bounds.height()
+        return x.coerceIn(edges.left + 1, maxOf(edges.left + 1, width - edges.right - 2)) to minOf(y, height - edges.bottom - 2)
+    }
+
+    /** Apps let go of their contents only after a moment's hold, and look for where to drop them only once the finger rests. */
+    fun drag(x1: Int, y1: Int, x2: Int, y2: Int): Boolean =
+        gesture(stay(x1, y1, durationMs = 800), move(x1, y1, x2, y2, durationMs = 900), stay(x2, y2, durationMs = 400))
+
+    private fun gesture(vararg strokes: Stroke): Boolean {
         try {
             repeat(3) {
                 overlay.stepAside()
-                val completed = dispatch(path, durationMs)
+                val completed = dispatch(strokes)
                 if (!overlay.gotInTheWay()) return completed
                 Thread.sleep(200)
             }
@@ -281,11 +302,25 @@ class AgentService : AccessibilityService() {
         }
     }
 
-    private fun dispatch(path: Path, durationMs: Long): Boolean {
+    /** The finger stays down from one stroke to the next. */
+    private fun dispatch(strokes: Array<out Stroke>): Boolean {
+        var last: GestureDescription.StrokeDescription? = null
+        return strokes.withIndex().all { (i, stroke) ->
+            val more = i < strokes.lastIndex
+            val next = last?.continueStroke(stroke.path, 0, stroke.durationMs, more)
+                ?: GestureDescription.StrokeDescription(stroke.path, 0, stroke.durationMs, more)
+            last = next
+            val until = SystemClock.uptimeMillis() + stroke.durationMs
+            val completed = dispatch(next)
+            // A finger that only rests has nothing to report, so Android calls that part complete as soon as it has begun.
+            if (completed && more) Thread.sleep((until - SystemClock.uptimeMillis()).coerceAtLeast(0))
+            completed
+        }
+    }
+
+    private fun dispatch(stroke: GestureDescription.StrokeDescription): Boolean {
         val future = CompletableFuture<Boolean>()
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
-            .build()
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
         val accepted = dispatchGesture(gesture, object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 future.complete(true)
@@ -296,14 +331,19 @@ class AgentService : AccessibilityService() {
             }
         }, null)
         return accepted && try {
-            future.get(durationMs + 3_000, TimeUnit.MILLISECONDS)
+            future.get(stroke.duration + 3_000, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
             false
         }
     }
 
-    /** Clicks through the accessibility API, for elements a finger couldn't reach (under the keyboard, say). */
-    fun clickNode(node: AccessibilityNodeInfo): Boolean {
+    /** Clicks through the accessibility API, for elements that take no notice of a touch. */
+    fun clickNode(node: AccessibilityNodeInfo, long: Boolean): Boolean =
+        if (long) node.isLongClickable && node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
+        else node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+
+    /** The same for elements that a finger couldn't reach (under the keyboard, say). */
+    fun clickParent(node: AccessibilityNodeInfo): Boolean {
         var current: AccessibilityNodeInfo? = node
         while (current != null) {
             if (current.isClickable) return current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
@@ -390,7 +430,7 @@ class AgentService : AccessibilityService() {
     }
 
     /** Browsers are the apps that open any web address. */
-    private fun isBrowser(name: CharSequence?): Boolean {
+    fun isBrowser(name: CharSequence?): Boolean {
         val anyPage = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).addCategory(Intent.CATEGORY_BROWSABLE)
         return packageManager.queryIntentActivities(anyPage, PackageManager.MATCH_ALL).any { it.activityInfo.packageName == name?.toString() }
     }

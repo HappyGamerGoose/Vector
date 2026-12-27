@@ -69,6 +69,7 @@ class WindowArea(val id: Int, val bounds: Rect, val layer: Int)
  * @param keyboard the area the keyboard covers, if it is open.
  * @param windows every window on the screen except the floating card.
  * @param complete false when there was too much to read all of it.
+ * @param pageParts which of the [elements] belong to a web page.
  */
 class ScreenContent(
     val app: String,
@@ -76,7 +77,16 @@ class ScreenContent(
     val keyboard: Rect?,
     val windows: List<WindowArea> = emptyList(),
     val complete: Boolean = true,
+    private val pageParts: IntRange = IntRange.EMPTY,
 ) {
+    val onPage: List<UiElement> get() = elements.slice(pageParts)
+
+    /** True if there is more to see below, not counting small lists. */
+    fun goesOn(screenHeight: Int) = elements.any { it.bounds.height() > screenHeight / 3 && it.states.any { state -> state.startsWith(ScreenReader.WAYS) && "down" in state } }
+
+    /** For when the browser describes another page than the one it shows. */
+    fun withoutPage() = ScreenContent(app, elements.filterIndexed { i, _ -> i !in pageParts }, keyboard, windows, complete)
+
     val mentionsMoney: Boolean by lazy { elements.any { Risk.mentionsMoney(it.label) } }
 
     /** What may be amounts of money, in the order in which they appear, so that two of them trading places shows as well. */
@@ -87,10 +97,23 @@ class ScreenContent(
         elements.firstNotNullOfOrNull { Untrusted.ordersIn(it.label) } ?: Untrusted.ordersIn(elements.joinToString(" ") { it.label })
     }
 
-    /** The part of [elements] that the model is told about. */
-    val listed: List<UiElement> = elements.take(MAX_LISTED)
+    /** Without what only says again what a button or a link says, as browsers do for the text in one and for the cell around it. */
+    private val distinct: List<UiElement> = run {
+        val named = elements.filter { it.kind !in CONTAINERS && it.kind != ScreenReader.TEXT && it.label.isNotEmpty() }.groupBy { it.label }
+        elements.filterNot { text ->
+            text.kind == ScreenReader.TEXT && named[text.label].orEmpty().any {
+                it.node.windowId == text.node.windowId && (it.bounds.contains(text.bounds) || text.bounds.contains(it.bounds))
+            }
+        }
+    }
 
-    fun find(id: Int): UiElement? = listed.getOrNull(id - 1)
+    /** The part of [elements] that the model is told about. */
+    val listed: List<UiElement> = distinct.take(MAX_LISTED)
+
+    /** How many more it could have been told about. */
+    val unlisted: Int = distinct.size - listed.size
+
+    fun find(id: Int): UiElement? = listed.find { it.id == id }
 
     /** The smallest element under a point, used to name what a coordinate tap will hit. Windows on top come first. */
     fun at(x: Int, y: Int): UiElement? {
@@ -122,6 +145,27 @@ class ScreenContent(
         return here.filter { it !== target && it.node !in around && layerOf(it) >= layer } + target
     }
 
+    /**
+     * The text on the same line as [target], or just above it. In a list where every row has a "Delete", it says what
+     * would be deleted. Empty if there is none.
+     */
+    fun beside(target: UiElement): String {
+        val place = target.bounds
+        fun isOnLine(it: UiElement) = it.bounds.top < place.centerY() && it.bounds.bottom > place.centerY()
+        fun isAbove(it: UiElement) = it.bounds.bottom <= place.centerY() && place.top - it.bounds.bottom < place.height()
+        // Not the symbol in the button next to it.
+        fun saysSomething(it: UiElement) = it.label.any(Char::isLetterOrDigit) && it.partOf?.kind != "button"
+        val inside = ancestors(target.node).toSet()
+        val near = elements.filter {
+            it !== target && saysSomething(it) && it.label != target.label && it.kind !in NOT_BESIDE &&
+                it.bounds.height() < place.height() * MAX_LINES && (isOnLine(it) || isAbove(it)) && layerOf(it) == layerOf(target) &&
+                it.node !in inside && target.node !in ancestors(it.node) // Last, because it takes the longest.
+        }
+        val nearest = near.maxByOrNull { it.bounds.bottom }?.bounds?.centerY() ?: return ""
+        val found = near.filter(::isOnLine).ifEmpty { near.filter { nearest in it.bounds.top..it.bounds.bottom } } // The whole line, with the amount in it.
+        return found.map { it.label }.distinct().joinToString(" ").let { if (it.length > MAX_BESIDE) it.take(MAX_BESIDE) + "…" else it }
+    }
+
     /** What lies over [target] at a point, such as a notification that popped up. It would get the touch instead. */
     fun over(target: UiElement, x: Int, y: Int): UiElement? = at(x, y)?.takeIf { layerOf(it) > layerOf(target) }
 
@@ -146,6 +190,10 @@ class ScreenContent(
 
     private companion object {
         const val MAX_LISTED = 150
+        val CONTAINERS = setOf(ScreenReader.PAGE, "scroll area")
+        val NOT_BESIDE = CONTAINERS + ScreenReader.FIELD + "button"
+        const val MAX_LINES = 5
+        const val MAX_BESIDE = 160
     }
 }
 
@@ -168,6 +216,25 @@ private val SIDEWAYS = listOf(
 private val UP_AND_DOWN = listOf(
     AccessibilityAction.ACTION_SCROLL_UP, AccessibilityAction.ACTION_SCROLL_DOWN,
     AccessibilityAction.ACTION_PAGE_UP, AccessibilityAction.ACTION_PAGE_DOWN,
+)
+
+/** Where there is more to see in a container. Empty if there is nothing more, or it doesn't say. */
+private fun waysToScroll(node: AccessibilityNodeInfo): List<String> {
+    val actions = node.actionList
+    val ways = DIRECTIONS.filterKeys(actions::contains).values.toList()
+    if (ways.isNotEmpty()) return ways
+    val sideways = movesSideways(node) ?: return emptyList()
+    return listOfNotNull(
+        (if (sideways) "left" else "up").takeIf { AccessibilityAction.ACTION_SCROLL_BACKWARD in actions },
+        (if (sideways) "right" else "down").takeIf { AccessibilityAction.ACTION_SCROLL_FORWARD in actions },
+    )
+}
+
+private val DIRECTIONS = mapOf(
+    AccessibilityAction.ACTION_SCROLL_UP to "up",
+    AccessibilityAction.ACTION_SCROLL_DOWN to "down",
+    AccessibilityAction.ACTION_SCROLL_LEFT to "left",
+    AccessibilityAction.ACTION_SCROLL_RIGHT to "right",
 )
 
 fun ancestors(node: AccessibilityNodeInfo): Sequence<AccessibilityNodeInfo> = generateSequence(node.parent) { it.parent }
@@ -203,7 +270,14 @@ private fun UiElement.isSameAs(other: UiElement): Boolean = node == other.node |
 class ScreenReader(private val service: AccessibilityService) {
     private val found = ArrayList<UiElement>()
     private var visited = 0
+
+    /** How many parts Android spoke of but couldn't give, because the screen was changing at that moment. */
+    private var missing = 0
+
+    /** How often waiting for them was of no use, by app. In some apps it is always so. */
+    private val gaps = HashMap<String, Int>()
     private var complete = true
+    private var pageParts = IntRange.EMPTY
     private var screen = Rect()
     private var refreshNodes = false
 
@@ -215,26 +289,46 @@ class ScreenReader(private val service: AccessibilityService) {
      * change, because apps report those with a delay.
      */
     fun read(width: Int, height: Int, fresh: Boolean = false): ScreenContent {
+        var screen = readOnce(width, height, fresh)
+        var tries = 0
+        while (missing > 0 && (gaps[screen.app] ?: 0) < MAX_TRIES) {
+            if (tries++ == MAX_TRIES) {
+                gaps[screen.app] = (gaps[screen.app] ?: 0) + 1
+                break
+            }
+            Thread.sleep(300)
+            screen = readOnce(width, height, fresh = true)
+        }
+        return screen
+    }
+
+    private fun readOnce(width: Int, height: Int, fresh: Boolean): ScreenContent {
         val canForget = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
         if (fresh && canForget) service.clearCache()
         refreshNodes = fresh && !canForget
         found.clear()
         path.clear()
         visited = 0
+        missing = 0
         complete = true
+        pageParts = IntRange.EMPTY
         screen = Rect(0, 0, width, height)
 
         val windows = service.windows
         val active = service.rootInActiveWindow
         val roots = windows.filter(::isRelevant).mapNotNull { it.root }.ifEmpty { listOfNotNull(active) }
         roots.forEach { visit(it, depth = 0, labelTaken = false, inside = null) }
+        // Some apps, such as Google Messages in a new chat, leave their text field out. Android still knows if it has the focus.
+        service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?.takeIf { field -> field.isEditable && found.none { it.node == field } && windows.any { it.id == field.windowId && isRelevant(it) } }
+            ?.let { visit(it, depth = 0, labelTaken = false, inside = null) }
         val texts = found.filter { it.kind != FIELD && it.partOf == null && it.label.isNotEmpty() && !it.node.isClickable }.map { Text(it.id, it.path, it.label) }
         found.filter { it.kind != FIELD && Risk.isPlainYes(it.label) }.forEach { it.question = questionAround(it.id, it.path, texts) }
 
         val areas = windows
             .filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
             .map { window -> WindowArea(window.id, Rect().also(window::getBoundsInScreen), window.layer) }
-        return ScreenContent(active?.packageName?.toString().orEmpty(), found.toList(), keyboard(), areas, complete)
+        return ScreenContent(active?.packageName?.toString().orEmpty(), found.toList(), keyboard(), areas, complete, pageParts)
     }
 
     /** Null too when it claims most of the screen: some keyboards report a window much larger than what they draw. */
@@ -265,6 +359,7 @@ class ScreenReader(private val service: AccessibilityService) {
         if (refreshNodes && !node.refresh()) return
         if (!node.isVisibleToUser) return
 
+        val firstOnPage = found.size
         val place = visited
         val actionable = node.isClickable || node.isLongClickable || node.isEditable || node.isCheckable
         val own = ownLabel(node)
@@ -287,9 +382,12 @@ class ScreenReader(private val service: AccessibilityService) {
         }
         path += place
         for (i in 0 until node.childCount) {
-            node.getChild(i)?.let { visit(it, depth + 1, labelTaken || borrowed.isNotEmpty(), button) }
+            val child = node.getChild(i)
+            if (child == null) missing++ else visit(child, depth + 1, labelTaken || borrowed.isNotEmpty(), button)
         }
         path.removeAt(path.lastIndex)
+        // The one that ends last has the others in it.
+        if (node.className?.contains("WebView") == true) pageParts = firstOnPage until found.size
     }
 
     private fun ownLabel(node: AccessibilityNodeInfo): String {
@@ -326,8 +424,9 @@ class ScreenReader(private val service: AccessibilityService) {
             "Button" in type -> "button"
             node.isClickable || node.isLongClickable -> if ("Image" in type) "icon" else "item"
             node.isScrollable -> "scroll area"
+            "WebView" in type -> PAGE
             "Image" in type -> "image"
-            else -> "text"
+            else -> TEXT
         }
     }
 
@@ -337,7 +436,10 @@ class ScreenReader(private val service: AccessibilityService) {
         if (node.isFocused && node.isEditable) add("focused")
         if (isSecret(node)) add("password")
         if (!node.isEnabled) add("disabled")
-        if (node.isScrollable && node.isClickable) add("scrollable")
+        if (node.isScrollable) {
+            val ways = waysToScroll(node)
+            if (ways.isNotEmpty()) add("$WAYS ${ways.joinToString(" or ")}") else if (node.isClickable) add("scrollable")
+        }
     }
 
     private fun clean(text: CharSequence?): String {
@@ -347,6 +449,14 @@ class ScreenReader(private val service: AccessibilityService) {
 
     companion object {
         const val FIELD = "field"
+        const val TEXT = "text"
+
+        /** The whole of it. Its label is the title, which isn't where the middle of the page is. */
+        const val PAGE = "web page"
+
+        /** How the state begins that tells which ways there is more to see. */
+        const val WAYS = "can scroll"
+        private const val MAX_TRIES = 3
         private const val MAX_DEPTH = 60
         private const val MAX_NODES = 4_000
         private const val MAX_LABEL = 1_000 // The model is sent less than this, but the checks need to see prices near the end.

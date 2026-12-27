@@ -116,7 +116,7 @@ object Risk {
     private val WITHOUT_SPACES = 0x3040..0xD7AF
 
     fun looksRisky(label: String, isButton: Boolean = false): Boolean =
-        mentions(RISKY_ANYWHERE, label, isButton) || changesSecurity(label, isButton) || (isButton && isPrice(label))
+        mentions(RISKY_ANYWHERE, label, isButton) || changesSecurity(label, isButton) || (isButton && namesPrice(label))
 
     fun changesSecurity(label: String, isButton: Boolean = false): Boolean =
         mentions(SECURITY_ANYWHERE, label, isButton) || label.equals("installer", ignoreCase = true) // French for "install".
@@ -134,11 +134,13 @@ object Risk {
     /** In ordinary letters, without a refusal at the start. */
     private fun plain(label: String) = REFUSAL.replace(Normalizer.normalize(label, Normalizer.Form.NFKC), "")
 
-    /** App stores put just the price on the button that buys. */
-    private fun isPrice(label: String) =
-        mentionsMoney(label) && label.any(Char::isDigit) && label.replace(MONEY, "").replace(PERIOD, "").none(Char::isLetter)
+    /**
+     * App stores put just the price on the button that buys, and "Keep the plan for €89" doesn't say that it costs something
+     * in any other way. Longer names are products and offers to look at.
+     */
+    private fun namesPrice(label: String) = label.length <= LONGEST_NAME && PRICE.containsMatchIn(label)
 
-    private val PERIOD = Regex("(/|\\bper\\b) ?\\p{L}+", RegexOption.IGNORE_CASE)
+    private val PRICE = Regex("$CURRENCY\\.? ?\\d|\\d ?$CURRENCY", RegexOption.IGNORE_CASE)
 
     /** Buttons that say nothing about what they do, because they answer a question that is next to them. */
     private val PLAIN_YES = wholeWords(
@@ -395,6 +397,47 @@ object Risk {
 
     /** True for a question, or the name of a field, that is about something only the owner should ever type. */
     fun isAboutSecret(text: String): Boolean = SECRET.containsMatchIn(text)
+
+    private val SIGN_IN = Regex("\\b(sign(ing)?|log(ging)?)[ -]?in\\b|\\b(login|credentials?)\\b", RegexOption.IGNORE_CASE)
+
+    fun isAboutSigningIn(text: String): Boolean = isAboutSecret(text) || SIGN_IN.containsMatchIn(text)
+
+    private val CODE = wholeWords(
+        "code|otp|passcode|tan|pin|código|codigo|codice|kod|код|कोड|ओटीपी|কোড|رمز|mã",
+    )
+    private val CODE_UNSPACED = Regex("验证码|驗證碼|認証コード|確認コード|인증번호|รหัส")
+
+    /** Codes that aren't secret. */
+    private val OTHER_CODE = Regex("\\b(zip|postal|post|pin|area|country|promo|promotion|discount|coupon|voucher|bar|qr|dress|source)[- ]?code\\b", RegexOption.IGNORE_CASE)
+    private val DIGITS = Regex("(?<![\\d.,:/])(\\d{3}[- ]\\d{3}|\\d{4,8})(?![\\d/:]|[.,]\\d)")
+
+    /** Which are on almost every page. */
+    private val YEAR = Regex("19[5-9]\\d|20[0-4]\\d")
+
+    fun isAboutCode(text: String): Boolean = text.replace(OTHER_CODE, "").let { CODE.containsMatchIn(it) || CODE_UNSPACED.containsMatchIn(it) }
+
+    /**
+     * What may be one-time codes among the [labels] on a screen, without spaces. Someone who asks for one is most likely
+     * trying to get into an account.
+     */
+    fun oneTimeCodes(labels: List<String>): Set<String> {
+        val about = labels.filter(::isAboutCode)
+        if (about.isEmpty()) return emptySet()
+        // Some apps show the code by itself, in large digits.
+        return (about.flatMap { DIGITS.findAll(it).map(MatchResult::value) } + labels.filter(DIGITS::matches))
+            .filterNot(YEAR::matches).map(::withoutGaps).toSet()
+    }
+
+    /** Which of [codes] are in [text], if they aren't part of the owner's [task]. */
+    fun codesIn(text: String, codes: Set<String>, task: String): List<String> {
+        val typed = withoutGaps(text)
+        val said = withoutGaps(task)
+        // Four digits turn up by chance in any longer number, such as a phone number.
+        fun isIn(text: String, code: String) = code in text && (code.length >= 6 || Regex("(?<!\\d)$code(?!\\d)").containsMatchIn(text))
+        return codes.filter { isIn(typed, it) && it !in said }
+    }
+
+    private fun withoutGaps(text: String) = text.replace(Regex("(?<=\\d)[- ](?=\\d)"), "")
 
     private val SEARCH = Regex("\\b(search|find)\\b", RegexOption.IGNORE_CASE)
 

@@ -10,6 +10,9 @@ object Untrusted {
     private val EMOJI_STYLE = 0xFE0E..0xFE0F
     private val VARIATIONS = setOf(0xFE00..0xFE0F, 0xE0100..0xE01EF)
 
+    /** What Android puts in a text for a picture in it, such as the receiver on a button to decline a call. */
+    private val PICTURES = 0xFFFC..0xFFFD
+
     /** Letters by definition, but drawn as nothing. */
     private val BLANKS = setOf(0x115F, 0x1160, 0x2800, 0x3164, 0xFFA0)
 
@@ -35,7 +38,7 @@ object Untrusted {
         c == '\n'.code || c == '\t'.code -> true
         c == ZWJ || c == ZWNJ -> joins(last) || (c == ZWJ && last in EMOJI_STYLE)
         c in EMOJI_STYLE -> last in "0123456789#*".map { it.code } || (last > 0x7F && !Character.isLetter(last) && joins(last))
-        VARIATIONS.any { c in it } || c in BLANKS -> false
+        VARIATIONS.any { c in it } || c in BLANKS || c in PICTURES -> false
         else -> Character.getType(c).toByte() !in setOf(Character.FORMAT, Character.CONTROL, Character.PRIVATE_USE, Character.SURROGATE)
     }
 
