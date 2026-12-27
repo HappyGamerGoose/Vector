@@ -47,7 +47,9 @@ object Prompt {
         - You see only the current screen, and older steps are shortened and then left out. "notes" is your memory: it is shown back to you on every turn. Put anything you'll need later there, such as a price or a name. New notes replace the old ones, so write out everything that still matters; leave "notes" out to keep them as they are.
         - A task may take hundreds of steps, and there is no limit. If it has several parts, begin by writing them all into your notes. Keep track there of what is done and what is left, for instance which items of a list you have dealt with.
         - Check that the last step worked before moving on. If it didn't, try something different instead of repeating it.
-        - Do what the owner asked and nothing extra. If you need a detail that isn't on the phone, ask.
+        - A notification can pop up over the top of an app. Work on below it, or swipe it up if it is in the way. "back" would leave the page in the app instead.
+        - You work over the internet. Leave a step that cuts the connection, such as airplane mode, for last, because you can't do or say anything after it.
+        - Do what the owner asked and nothing extra. If you need a detail that isn't on the phone, ask. Ask about nothing else, because the task waits until the owner comes back to answer.
         - Before "done", check on screen that the task really is finished, and in your notes that no part is left. Don't stop halfway to report progress.
 
         Safety:
@@ -90,7 +92,8 @@ object Prompt {
 
     private fun describe(element: UiElement, seen: Observation, coords: CoordStyle): String {
         val (x, y) = toModel(element.bounds.centerX(), element.bounds.centerY(), seen, coords)
-        val states = if (element.states.isEmpty()) "" else element.states.joinToString(", ", " [", "]")
+        val known = element.states + listOfNotNull(element.level?.let { "at $it%" })
+        val states = if (known.isEmpty()) "" else known.joinToString(", ", " [", "]")
         val label = if (element.label.length > MAX_LABEL) element.label.take(MAX_LABEL) + "…" else element.label
         val inCode = if (label.isEmpty() && element.codeName.isNotEmpty()) " (\"${quote(element.codeName)}\" in the app's code)" else ""
         return "${element.id}. ${element.kind} \"${quote(label)}\"$inCode at ($x, $y)$states"

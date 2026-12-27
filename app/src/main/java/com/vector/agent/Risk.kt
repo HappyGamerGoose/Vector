@@ -89,7 +89,7 @@ object Risk {
         ).chunked(2).associate { it[0] to it[1] }
 
     /** [text] as an English reader would take it, whichever letters it is really made of. */
-    private fun latin(text: String): String {
+    internal fun latin(text: String): String {
         if (text.all { it in ' '..'~' }) return text
         val letters = Normalizer.normalize(text, Normalizer.Form.NFD).filter { Character.getType(it) != Character.NON_SPACING_MARK.toInt() }
         return letters.map { LOOKALIKES[it] ?: it }.joinToString("")
@@ -256,6 +256,8 @@ object Risk {
     /** Google then opens the first result, and DuckDuckGo what follows a "!" or "\\", instead of showing a list. */
     private val LUCKY = Regex("(^|&)btnI|(^|&)q=(.*([+ ]|%20))?(!|%21|\\\\|%5C)", RegexOption.IGNORE_CASE)
 
+    private val ANOTHER_ADDRESS = Regex("(/|%(25)*2F){2}|https?(:|%(25)*3A)|=www\\.", RegexOption.IGNORE_CASE)
+
     /** Not the parts of an email address, and not file names such as notes.zip, although those endings exist for sites too. */
     private val NAMED_SITE = Regex("(?<![@\\w.-])[a-z0-9-]+(\\.[a-z0-9-]+)*\\.(?!(zip|mov|md|py|sh|pl|rs|ps)\\b)[a-z0-9-]+(?![\\w.-]*@)")
 
@@ -268,9 +270,43 @@ object Risk {
         val host = uri.host?.lowercase()?.removePrefix("www.") ?: return true
         val leadsOn = LUCKY.containsMatchIn(uri.rawQuery.orEmpty())
         if (host in SEARCH_ENGINES && uri.path.orEmpty() in setOf("", "/", "/search") && !leadsOn) return false
-        return NAMED_SITE.findAll(ownersWords.lowercase())
-            .map { it.value.removePrefix("www.") }
-            .none { host == it || host.endsWith(".$it") }
+        // Many sites pass visitors on to an address that is part of their own, and with it whatever that carries.
+        val carriesAnother = ANOTHER_ADDRESS.containsMatchIn(uri.rawPath.orEmpty() + "?" + uri.rawQuery.orEmpty())
+        if (carriesAnother && !isOwnersAddress(url, ownersWords)) return true
+        val said = ownersWords.lowercase()
+        val named = NAMED_SITE.findAll(said).map { it.value.removePrefix("www.") } +
+            WELL_KNOWN.asSequence().filter { (name, _) -> Regex("(?<![\\p{L}\\p{N}])$name(?![\\p{L}\\p{N}])").containsMatchIn(said) }.flatMap { it.value }
+        return named.none { host == it || host.endsWith(".$it") }
+    }
+
+    /**
+     * Sites that people call by their name alone. Only these: otherwise any word of a task would do, and a stranger can
+     * register most words with some ending or other.
+     */
+    private val WELL_KNOWN: Map<String, List<String>> = listOf(
+        "wikipedia" to "wikipedia.org", "wiktionary" to "wiktionary.org", "wikihow" to "wikihow.com",
+        "youtube" to "youtube.com", "reddit" to "reddit.com", "github" to "github.com", "stack ?overflow" to "stackoverflow.com",
+        "imdb" to "imdb.com", "netflix" to "netflix.com", "spotify" to "spotify.com", "goodreads" to "goodreads.com",
+        "linkedin" to "linkedin.com", "instagram" to "instagram.com", "facebook" to "facebook.com", "pinterest" to "pinterest.com",
+        "twitter" to "twitter.com x.com", "gmail" to "mail.google.com", "google maps" to "maps.google.com",
+        "google news" to "news.google.com", "google translate" to "translate.google.com",
+        "bbc" to "bbc.com bbc.co.uk", "cnn" to "cnn.com", "new york times" to "nytimes.com", "the guardian" to "theguardian.com",
+        "tripadvisor" to "tripadvisor.com tripadvisor.in tripadvisor.co.uk", "airbnb" to "airbnb.com airbnb.co.in airbnb.co.uk",
+        "flipkart" to "flipkart.com", "irctc" to "irctc.co.in", "makemytrip" to "makemytrip.com", "zomato" to "zomato.com",
+        "swiggy" to "swiggy.com", "walmart" to "walmart.com", "etsy" to "etsy.com",
+        "amazon" to "amazon.com amazon.in amazon.co.uk amazon.de amazon.fr amazon.it amazon.es amazon.nl amazon.ca amazon.com.au amazon.co.jp amazon.com.br amazon.com.mx",
+        "ebay" to "ebay.com ebay.in ebay.co.uk ebay.de ebay.fr ebay.it ebay.es ebay.ca ebay.com.au",
+    ).associate { (name, sites) -> name to sites.split(' ') }
+
+    /** True for an address that the owner gave in full, so that nothing on screen can have added to it. */
+    fun isOwnersAddress(url: String, ownersWords: String): Boolean {
+        fun bare(address: String): String {
+            val rest = address.replace(Regex("^https?://", RegexOption.IGNORE_CASE), "").trimEnd('/', '.', ',', ';', ':', '!', '?', ')')
+            val site = rest.takeWhile { it != '/' }
+            return site.lowercase() + rest.drop(site.length)
+        }
+        val address = bare(url.trim())
+        return '.' in address && ownersWords.split(Regex("[\\s\"'“”‘’(<>]+")).any { bare(it) == address }
     }
 
     /** True if there is nothing in [text] that the owner didn't say first. */

@@ -5,6 +5,17 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class CoordinatesTest {
+    @Test fun slidersSayHowFarTheyAre() {
+        assertEquals(48, percent(48f, 0f, 100f))
+        assertEquals(25, percent(-5f, -10f, 10f))
+        assertEquals(100, percent(900f, 0f, 100f))
+        assertEquals(null, percent(1f, 5f, 5f))
+        assertEquals(null, percent(1f, 9f, 5f))
+        assertEquals(null, percent(Float.NaN, 0f, 100f))
+        assertEquals(null, percent(1f, 0f, Float.NaN))
+        assertEquals(null, percent(Float.POSITIVE_INFINITY, 0f, Float.POSITIVE_INFINITY))
+    }
+
     private val seen = Observation(ScreenContent("app", emptyList(), null), 1080, 2400, 706, 1568, null, null)
 
     @Test fun scalesImagePixelsToTheScreen() {

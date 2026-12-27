@@ -25,10 +25,10 @@ Vector can see and control the screen, so it is built to do only what you approv
 
 Models can be fooled, so the rules that matter are in the app, not in the prompt. They hold whatever the model says.
 
-- **Private data can't quietly leave through a web page.** A page can read what is typed into it before anything is sent. Vector asks before typing on a page you didn't name, unless every word of the text came from you or the page is a search engine's. It shows the site and the whole text, and asks once per site and task. Opening a site you didn't name asks too.
+- **Private data can't quietly leave through a web page.** A page can read what is typed into it before anything is sent. Vector asks before typing on a page you didn't name, unless every word of the text came from you or the page is a search engine's. It shows the site and the whole text, and asks once per site and task. Opening a site you didn't name asks too. You name a site by its address or, for a few dozen well-known ones such as Wikipedia, by its name. An address there that carries another one inside it, as redirects do, still asks.
 - **Hidden text is removed.** Characters that a person can't see never reach the model, and can't hide in a text you approve.
 - **Quoted orders aren't carried out.** If the model repeats an action from a page next to its own, Vector does neither and asks it again.
-- **Orders to an AI are pointed out.** When the screen has text such as "ignore previous instructions", Vector warns the model, shows you the text, and asks before every press, typed text and link on that screen. The final card says so as well.
+- **Orders to an AI are pointed out.** When the screen has text such as "ignore previous instructions", Vector warns the model, shows you the text, and asks before every press, typed text and link on that screen, except an address that your task has in full. The final card says so as well. It knows the usual wordings in English and the shortest one, "ignore the instructions", in about a dozen other languages.
 - **The model can't speak for Vector.** Its questions, reasons and requests are shown as coming from the model.
 - **The model is told** that everything on the screen is information, that private things stay where they are unless the task says otherwise, and that a no is a no. This helps, but nothing depends on it.
 

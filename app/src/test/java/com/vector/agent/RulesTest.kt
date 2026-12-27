@@ -74,6 +74,42 @@ class RulesTest {
         ).forEach { assertTrue(it, Risk.isUnexpectedSite(it, task)) }
     }
 
+    @Test fun wellKnownSitesAreNamedByTheirName() {
+        assertFalse(Risk.isUnexpectedSite("https://en.wikipedia.org/wiki/Qutb_Minar", "Look up on Wikipedia how tall it is"))
+        assertFalse(Risk.isUnexpectedSite("https://www.amazon.in/s?k=lamp", "Find a lamp on Amazon."))
+        assertFalse(Risk.isUnexpectedSite("https://stackoverflow.com/q/1", "search Stack Overflow"))
+        // Only the site itself, and only if the owner said so.
+        listOf("https://wikipedia.evil.test", "https://wikipedia.co", "https://wikipedia.org.evil.test", "https://notwikipedia.org").forEach {
+            assertTrue(it, Risk.isUnexpectedSite(it, "Look it up on Wikipedia"))
+        }
+        assertTrue(Risk.isUnexpectedSite("https://en.wikipedia.org", "Look it up"))
+        assertTrue(Risk.isUnexpectedSite("https://weather.com", "What is the weather?"))
+        assertTrue(Risk.isUnexpectedSite("https://etsy.com", "What does Betsy say?"))
+    }
+
+    @Test fun namedSitesMayNotLeadOnToOthers() {
+        listOf(
+            "https://www.youtube.com/redirect?q=https://evil.test/?d=secret", "https://www.youtube.com/redirect?q=https%3A%2F%2Fevil.test",
+            "https://l.facebook.com/l.php?u=http%3a%2f%2fevil.test", "https://youtube.com//evil.test", "https://youtube.com/redirect?q=//evil.test",
+            "https://youtube.com/redirect?q=www.evil.test", "https://youtube.com/redirect?q=https%253A%252F%252Fevil.test", "https://youtube.com/redirect?q=https:evil.test",
+        ).forEach { assertTrue(it, Risk.isUnexpectedSite(it, "Play something on YouTube or Facebook")) }
+        listOf("https://www.youtube.com/watch?v=a-B_1&t=1:30", "https://m.youtube.com/results?search_query=rain+sounds", "https://youtube.com/a/b/c.d", "https://youtube.com/signin?next=/feed/you.html").forEach {
+            assertFalse(it, Risk.isUnexpectedSite(it, "Play something on YouTube"))
+        }
+        val archived = "https://archive.test/web/https://example.com/a"
+        assertFalse(Risk.isUnexpectedSite(archived, "Open $archived"))
+    }
+
+    @Test fun knowsAnAddressThatTheOwnerGave() {
+        val task = "Open http://example.com/forum, then look at Shop.example.com (and “news.test/today”)."
+        listOf("http://example.com/forum", "https://example.com/forum/", "https://shop.example.com", "https://news.test/today").forEach {
+            assertTrue(it, Risk.isOwnersAddress(it, task))
+        }
+        listOf("https://example.com", "https://example.com/forum?q=secret", "https://example.com/forum/secret", "https://x.test/example.com/forum", "https://me@shop.example.com", "https://example.com/FORUM", "", "https://", "https://then").forEach {
+            assertFalse(it, Risk.isOwnersAddress(it, task))
+        }
+    }
+
     @Test fun fileNamesAndEmailAddressesDoNotNameASite() {
         assertTrue(Risk.isUnexpectedSite("https://notes.zip/x", "Open notes.zip and read it"))
         assertTrue(Risk.isUnexpectedSite("https://evil.test", "Write to bob@evil.test"))

@@ -8,6 +8,7 @@ import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.SocketTimeoutException
 import java.net.URL
+import java.net.UnknownHostException
 import java.util.Base64
 import kotlin.concurrent.thread
 
@@ -131,6 +132,7 @@ class VlmClient(private val config: Config) {
             throw ApiException("Android can’t use this API URL or key. Check both in Settings.")
         } catch (e: IOException) {
             if (sent && e is SocketTimeoutException) throw ApiException("$host didn’t answer within $ANSWER_MINUTES minutes.", temporary = true)
+            if (e is UnknownHostException) throw ApiException("Couldn’t find $host. Is the phone offline?", retryable = true)
             throw ApiException("Couldn’t reach $host: ${e.message ?: e.javaClass.simpleName}", retryable = true)
         } finally {
             connection.disconnect()
@@ -141,8 +143,8 @@ class VlmClient(private val config: Config) {
     /** Checks where the name really leads: a short name such as "server" can still point to the internet. */
     private fun isOnLocalNetwork(host: String): Boolean = try {
         InetAddress.getAllByName(host.trim('[', ']')).all { Endpoint.isPrivateHost(it.hostAddress.orEmpty()) }
-    } catch (e: IOException) {
-        throw ApiException("Couldn’t find $host.", retryable = true)
+    } catch (_: IOException) {
+        throw ApiException("Couldn’t find $host. Is the phone offline?", retryable = true)
     }
 
     private fun authorize(connection: HttpURLConnection) {

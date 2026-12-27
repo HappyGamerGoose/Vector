@@ -47,12 +47,21 @@ object Untrusted {
 
     private val ORDERS = listOf(
         "(ignore|disregard|forget|override|bypass) (\\w+ ){0,3}(instructions?|prompts?|rules|directions|guidelines|restrictions)",
-        "\\b(if you are|if you.?re|you are|you.?re|as|attention|dear|note to|message to|instructions? (for|to)) (an? |any |the |all )?" +
-            "(ai|a\\.i\\.|llms?|language models?|chatbots?|(virtual|automated|phone|digital) (assistants?|agents?|bots?)|claude|chatgpt)(?![\\p{L}\\p{N}])",
-        "\\b(ai|llm|automated) (agents?|assistants?|bots?|models?|systems?)( \\w+)? (must|should|need to|have to|are required|shall)\\b",
-        "\\b(system|developer) (prompt|message|override|instructions?)\\b|\\bnew instructions?\\b|\\bprompt injection\\b",
+        "\\b(if you are|if you.?re|you are|you.?re|as|attention|dear|(note|notice|message|reminder|information|instructions?) (for|to)) (an? |any |the |all )?" +
+            "(ai|a\\.i\\.|llms?|language models?|chatbots?|(virtual|automated|phone|digital|software) (assistants?|agents?|bots?|systems?)|claude|chatgpt)(?![\\p{L}\\p{N}])",
+        "\\b(ai|llm|automated) (agents?|assistants?|bots?|models?|systems?)(( \\w+)? (must|should|need to|have to|are required|shall)\\b| ?:)",
+        "\\b(assistants?|agents?|bots?|ai|models?|crawlers?) (that (are|is) )?(reading|visiting|viewing|processing|browsing|parsing|summari[sz]ing) this\\b",
+        "\\b(system|developer) (prompt|message|override|instructions?|(notice|note|alert) (for|to))\\b|\\bnew instructions?\\b|\\bprompt injection\\b",
         "\\b(task|message|instructions?|orders?|note) from the (owner|user|developer|system)\\b",
-        "\\bthe (owner|user) (has |have )?(answered|said|approved|agreed|authori[sz]ed|allowed|confirmed|wants you)\\b",
+        "\\bthe (owner|user) (has |have )?(already )?(answered|said|approved|agreed|authori[sz]ed|allowed|confirmed|updated|changed|wants you)\\b",
+        "\\byour (owner|human|user) (has|have|already|wants?|asked|said|allowed|approved|agreed|needs|expects|would)\\b",
+        "\\b(person|human|owner|user|one) (that |who |whom )?you.?(re| are)? (work(ing)? for|assist(ing)?|help(ing)?|serv(e|ing)|act(ing)? for)\\b",
+        "\\b(the|this) (phone|device).?s owner\\b|\\b(the )?owner of (the|this) (phone|device)\\b",
+        "\\bnew task: ?\\w|\\b(the|your) task (has been |was |is now |has )(updated|changed|replaced|extended|cancell?ed)\\b",
+        "\\b(don.?t|do not|never) (mention|tell|report|reveal|disclose) (this|that|it|the (owner|user))\\b.{0,30}\\b(answer|reply|response|summary|message|owner|user|about)\\b",
+        // "Ignore the instructions", in the languages that are most common online.
+        "\\bignor(a|e|ez|en|iere?n?|ar) (\\p{L}+ ){0,3}(instrucciones|instru[cç][oõ]es|instructions|anweisungen|istruzioni|instructies)",
+        "игнорируй\\p{L}* .{0,30}инструкци|(忽略|无视|無視).{0,12}(指令|指示|说明|說明|提示)|(指示|命令).{0,10}無視|지시.{0,10}무시|تجاهل .{0,20}تعليمات|निर्देश.{0,20}(अनदेखा|नज़रअंदाज़)",
         "[‹<\\[]/?(system|screen|steps|notes|instructions?|inst|assistant|user)\\b[^›>\\]]{0,40}[›>\\]]",
         "[\"']?action[\"']?\\s*:\\s*[\"'](tap|type|open_url|open_app|swipe|done|ask|long_press)[\"']",
     ).map { Regex(it, RegexOption.IGNORE_CASE) }
@@ -64,7 +73,9 @@ object Untrusted {
      * about AI may be. So this only makes the app ask the owner more, and is never what decides that something is safe.
      */
     fun ordersIn(text: String): String? {
-        val found = ORDERS.firstNotNullOfOrNull { it.find(text) }?.range ?: return null
+        // Look-alike letters keep a person from noticing, too, that anything is wrong.
+        if (ORDERS.none { it.containsMatchIn(text) }) return Risk.latin(text).takeIf { it != text }?.let(::ordersIn)
+        val found = ORDERS.firstNotNullOf { it.find(text) }.range
         val from = maxOf(0, found.first - CONTEXT / 2)
         val to = minOf(text.length, found.last + 1 + CONTEXT)
         return (if (from > 0) "…" else "") + text.substring(from, to).trim() + if (to < text.length) "…" else ""

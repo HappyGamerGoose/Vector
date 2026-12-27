@@ -12,6 +12,8 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -271,7 +273,12 @@ class Agent(
             }
         }
         return try {
-            reply.get()
+            try {
+                reply.get(SLOW_SECONDS, TimeUnit.SECONDS)
+            } catch (_: TimeoutException) {
+                overlay.status("Step ${stepsTaken + 1}", "Still waiting for the model’s answer")
+                reply.get()
+            }
         } catch (e: ExecutionException) {
             throw e.cause ?: e
         } catch (e: InterruptedException) {
@@ -299,6 +306,7 @@ class Agent(
     }
 
     private fun askOwner(question: String): String {
+        if (question.isBlank()) return "Not asked. Put what you want to know in \"question\"."
         if (Risk.isAboutSecret(question)) {
             return "Not asked. The owner must never tell you a password, PIN, code or card number. Use \"handoff\" so that they enter it themselves."
         }
@@ -544,7 +552,8 @@ class Agent(
             action.name != "type" && isNameless(target) && hasUnsentText(seen.content) -> add("This has no name that Vector could check. It may send what is in the text field.")
         }
         // The model may have fallen for it. Moving around is harmless, but everything else is for the owner to judge.
-        if (presses || action.name == "type" || action.name == "open_url") seen.content.orders?.let { add("Careful: this screen has text that reads like orders to an AI: “$it”. $OWN_JUDGEMENT") }
+        val opensOther = action.name == "open_url" && !Risk.isOwnersAddress(url.orEmpty(), ownersWords)
+        if (presses || action.name == "type" || opensOther) seen.content.orders?.let { add("Careful: this screen has text that reads like orders to an AI: “$it”. $OWN_JUDGEMENT") }
     }
 
     /** True for a place that can be touched. Others are turned down later, without bothering the owner. */
@@ -634,6 +643,10 @@ class Agent(
         val (x, y) = point?.takeIf { (x, y) -> element?.bounds?.contains(x, y) != false }
             ?: checkNotNull(element).bounds.let { it.centerX() to it.centerY() }
         checkStillFine(x, y, element, now, seen, approval)
+        // Text goes into a field that is being typed in without touching it.
+        if (element != null && !(action.name == "type" && element.field?.node?.isFocused == true)) {
+            now.over(element, x, y)?.let { throw StepException("Nothing was touched, because ${nameOf(it)} is on top of that. Close that first, or wait for it to go.") }
+        }
         return Spot(x, y, element)
     }
 
@@ -676,7 +689,7 @@ class Agent(
             }
         }
         // Tapping a search box often opens a new screen with the real field, so fall back to whatever has focus.
-        val field = chosen?.node?.takeIf { it.refresh() && it.isEditable } ?: service.focusedField()
+        var field = chosen?.node?.takeIf { it.refresh() && it.isEditable } ?: service.focusedField() ?: markedField(seen)
             ?: return "No text field is active. Tap the field first, then type."
         if (service.isLocked()) throw InterruptedException()
         if (service.isOwnersScreen()) return handOff(OWNERS_PROMPT)
@@ -701,6 +714,10 @@ class Agent(
             }
         }
         if (!service.typeInto(field, whole, text, append) && !pasteInstead(field, text, append)) return "This field didn't accept the text."
+        successor(field, whole, seen)?.let {
+            field = it
+            if (config.confirmRisky && !mayOpen(whole, it, action.thought)) return "Typed, but not submitted. $REFUSED"
+        }
         val typed = service.textIn(field)
         ownTexts += typed
         if (!action.submits()) return "Typed."
@@ -712,6 +729,17 @@ class Agent(
         if (service.isOwnersScreen()) return handOff(OWNERS_PROMPT)
         if (!field.refresh() || service.textIn(field) != typed) return "Typed, but not submitted. $CHANGED"
         return if (service.submit(field)) "Typed and submitted." else "Typed, but this field has no enter key. Tap the button for it instead."
+    }
+
+    /** After a page has loaded, Android may not know what has the focus in it, although the field itself says so. */
+    private fun markedField(seen: Observation): AccessibilityNodeInfo? = freshScreen(seen).elements
+        .mapNotNull { it.field?.node }.distinct().filter { it.isFocused && it.isEditable }.singleOrNull()
+
+    /** The search box on a browser's start page gives way to the address bar once there is text in it, and takes the text along. */
+    private fun successor(field: AccessibilityNodeInfo, text: String, seen: Observation): AccessibilityNodeInfo? {
+        if (field.refresh() && service.textIn(field).isNotEmpty()) return null
+        return (service.focusedField() ?: markedField(seen))
+            ?.takeIf { it != field && it.packageName == field.packageName && it.windowId == field.windowId && !isSecret(it) && service.textIn(it) == text }
     }
 
     /** Typing an address in a browser opens it, so the owner is asked about the same ones as for open_url. */
@@ -822,9 +850,7 @@ class Agent(
     }
 
     private fun describe(action: AgentAction, seen: Observation): String {
-        val element = targetOf(action, seen)
-        val name = shorten(element?.name.orEmpty())
-        val target = if (name.isNotEmpty()) "“$name”" else if (element == null) "the screen" else "something without a name"
+        val target = targetOf(action, seen)?.let(::nameOf) ?: "the screen"
         return when (action.name) {
             "open_app" -> "Open ${shorten(Untrusted.oneLine(action.text("name")))}"
             "open_url" -> "Open ${Risk.siteName(action.webAddress() ?: action.text("url"))}"
@@ -845,6 +871,8 @@ class Agent(
         }
     }
 
+    private fun nameOf(element: UiElement) = shorten(element.name).let { if (it.isEmpty()) "something without a name" else "“$it”" }
+
     private fun isSideways(action: AgentAction): Boolean {
         val (x1, y1) = action.point("x1", "y1") ?: return false
         val (x2, y2) = action.point("x2", "y2") ?: return false
@@ -860,6 +888,7 @@ class Agent(
         /** With the client's own tries, about eight minutes. */
         private const val MAX_FAILURES = 9
         private const val RETRY_MS = 30_000L
+        private const val SLOW_SECONDS = 20L
         private const val MAX_WAIT_S = 300.0
 
         /** After how many times the same step on the same screen the model is warned, and the owner is asked. */

@@ -7,6 +7,11 @@ import android.text.InputType
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import android.view.accessibility.AccessibilityWindowInfo
+import kotlin.math.roundToInt
+
+/** Null if the numbers make no sense, as a web page can give any. */
+internal fun percent(current: Float, min: Float, max: Float): Int? =
+    ((current - min) / (max - min) * 100).takeIf { max > min && it.isFinite() }?.roundToInt()?.coerceIn(0, 100)
 
 class UiElement(
     val id: Int,
@@ -23,6 +28,8 @@ class UiElement(
     val isSecret: Boolean = false,
     /** What this is in, as numbers from the outside inwards. Things in the same container have the same beginning. */
     internal val path: List<Int> = emptyList(),
+    /** How far a slider or a progress bar is, in percent. Not one of the [states], because a song or a download changes it all the time. */
+    val level: Int? = null,
 ) {
     /** What a button such as "OK" says yes to. Empty for others. */
     var question = ""
@@ -85,10 +92,12 @@ class ScreenContent(
 
     fun find(id: Int): UiElement? = listed.getOrNull(id - 1)
 
-    /** The smallest element under a point, used to name what a coordinate tap will hit. */
-    fun at(x: Int, y: Int): UiElement? = elements
-        .filter { it.bounds.contains(x, y) }
-        .minByOrNull { it.bounds.width().toLong() * it.bounds.height() }
+    /** The smallest element under a point, used to name what a coordinate tap will hit. Windows on top come first. */
+    fun at(x: Int, y: Int): UiElement? {
+        val here = elements.filter { it.bounds.contains(x, y) }
+        val top = here.maxOfOrNull(::layerOf)
+        return here.filter { layerOf(it) == top }.minByOrNull { it.bounds.width().toLong() * it.bounds.height() }
+    }
 
     /**
      * What a sideways swipe from a point would push out of a list that only moves up and down, if anything. Many apps
@@ -112,6 +121,9 @@ class ScreenContent(
         val layer = layerOf(target)
         return here.filter { it !== target && it.node !in around && layerOf(it) >= layer } + target
     }
+
+    /** What lies over [target] at a point, such as a notification that popped up. It would get the touch instead. */
+    fun over(target: UiElement, x: Int, y: Int): UiElement? = at(x, y)?.takeIf { layerOf(it) > layerOf(target) }
 
     private fun layerOf(element: UiElement): Int = windows.find { it.id == element.node.windowId }?.layer ?: 0
 
@@ -231,12 +243,15 @@ class ScreenReader(private val service: AccessibilityService) {
         ?.let { window -> Rect().also(window::getBoundsInScreen) }
         ?.takeIf { !it.isEmpty && it.top > service.resources.displayMetrics.heightPixels / 4 }
 
-    /** App windows, plus system ones such as dialogs and the notification shade while they have focus. */
+    /** App windows, plus system ones such as dialogs, the notification shade, and notifications that pop up over an app. */
     private fun isRelevant(window: AccessibilityWindowInfo) = when (window.type) {
         AccessibilityWindowInfo.TYPE_APPLICATION -> true
-        AccessibilityWindowInfo.TYPE_SYSTEM -> window.isActive || window.isFocused
+        AccessibilityWindowInfo.TYPE_SYSTEM -> window.isActive || window.isFocused || !isBar(Rect().also(window::getBoundsInScreen))
         else -> false
     }
+
+    /** The status bar and the navigation bar, which can also be at the side, are always there and have nothing to press. */
+    private fun isBar(area: Rect) = area.height() < screen.height() * 0.08 || area.width() < screen.width() * 0.3
 
     /**
      * @param labelTaken true when an ancestor already shows this subtree's text as its own label.
@@ -264,6 +279,7 @@ class ScreenReader(private val service: AccessibilityService) {
                 val element = UiElement(
                     found.size + 1, node, bounds, kind(node), label, states(node), inside.takeUnless { node.isClickable },
                     Risk.codeName(node.viewIdResourceName), isSecret(node), path.toList(),
+                    node.rangeInfo?.let { percent(it.current, it.min, it.max) },
                 )
                 found += element
                 if (node.isClickable) button = element
