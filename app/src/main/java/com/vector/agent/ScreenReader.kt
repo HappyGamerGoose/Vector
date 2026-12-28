@@ -322,18 +322,24 @@ class ScreenReader(private val service: AccessibilityService) {
         val windows = service.windows
         val active = service.rootInActiveWindow
         val roots = windows.filter(::isRelevant).mapNotNull { it.root }.ifEmpty { listOfNotNull(active) }
-        roots.forEach { visit(it, depth = 0, labelTaken = false, inside = null) }
+        roots.forEach { visit(it, depth = 0, told = emptySet(), inside = null) }
         // Some apps, such as Google Messages in a new chat, leave their text field out. Android still knows if it has the focus.
         service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             ?.takeIf { field -> field.isEditable && found.none { it.node == field } && windows.any { it.id == field.windowId && isRelevant(it) } }
-            ?.let { visit(it, depth = 0, labelTaken = false, inside = null) }
-        val texts = found.filter { it.kind != FIELD && it.partOf == null && it.label.isNotEmpty() && !it.node.isClickable }.map { Text(it.id, it.path, it.label) }
-        found.filter { it.kind != FIELD && Risk.isPlainYes(it.label) }.forEach { it.question = questionAround(it.id, it.path, texts) }
+            ?.let { visit(it, depth = 0, told = emptySet(), inside = null) }
+        found.filter { it.kind != FIELD && Risk.isPlainYes(it.label) }.forEach { it.question = questionAround(it.id, it.path, textsFor(it)) }
 
         val areas = windows
             .filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
             .map { window -> WindowArea(window.id, Rect().also(window::getBoundsInScreen), window.layer) }
         return ScreenContent(active?.packageName?.toString().orEmpty(), found.toList(), keyboard(), areas, complete, pageParts)
+    }
+
+    /** Everything that isn't the name of another button. Some dialogs can be clicked as a whole, which doesn't make them one. */
+    private fun textsFor(button: UiElement): List<Text> {
+        val around = ancestors(button.node).toSet()
+        return found.filter { it.kind != FIELD && it.label.isNotEmpty() && (!it.node.isClickable || it.node in around) && (it.partOf == null || it.partOf.node in around) }
+            .map { Text(it.id, it.path, it.label) }
     }
 
     /** Null too when it claims most of the screen: some keyboards report a window much larger than what they draw. */
@@ -353,10 +359,10 @@ class ScreenReader(private val service: AccessibilityService) {
     private fun isBar(area: Rect) = area.height() < screen.height() * 0.08 || area.width() < screen.width() * 0.3
 
     /**
-     * @param labelTaken true when an ancestor already shows this subtree's text as its own label.
+     * @param told the texts in here that an ancestor already has in its own label.
      * @param inside the nearest clickable ancestor.
      */
-    private fun visit(node: AccessibilityNodeInfo, depth: Int, labelTaken: Boolean, inside: UiElement?) {
+    private fun visit(node: AccessibilityNodeInfo, depth: Int, told: Set<String>, inside: UiElement?) {
         if (depth > MAX_DEPTH || ++visited > MAX_NODES) {
             complete = false
             return
@@ -366,33 +372,46 @@ class ScreenReader(private val service: AccessibilityService) {
 
         val firstOnPage = found.size
         val place = visited
-        val actionable = node.isClickable || node.isLongClickable || node.isEditable || node.isCheckable
+        val isPage = node.className?.contains("WebView") == true
         val own = ownLabel(node)
-        val borrowed = if (actionable && own.isEmpty()) descendantText(node) else ""
-        val label = own.ifEmpty { borrowed }
-        val worthListing = actionable || node.isScrollable || (own.isNotEmpty() && !labelTaken)
+        val isWhole = takesClicksAsAWhole(node, isPage || own.isEmpty())
+        val actionable = !isWhole && (node.isClickable || node.isLongClickable || node.isEditable || node.isCheckable)
+        val borrowed = if (actionable && own.isEmpty()) descendantTexts(node) else emptySet()
+        val label = own.ifEmpty { clean(borrowed.joinToString(SEPARATOR)) }
+        val worthListing = actionable || node.isScrollable || (own.isNotEmpty() && own !in told)
 
         var button = inside
         if (worthListing) {
             val bounds = Rect().also(node::getBoundsInScreen)
             if (bounds.intersect(screen) && bounds.width() > 2 && bounds.height() > 2) {
                 val element = UiElement(
-                    found.size + 1, node, bounds, kind(node), label, states(node), inside.takeUnless { node.isClickable },
+                    found.size + 1, node, bounds, kind(node, isWhole), label, states(node), inside.takeUnless { actionable && node.isClickable },
                     Risk.codeName(node.viewIdResourceName), isSecret(node), path.toList(),
                     node.rangeInfo?.let { percent(it.current, it.min, it.max) },
                 )
                 found += element
-                if (node.isClickable) button = element
+                if (actionable && node.isClickable) button = element
             }
         }
+        val toldNow = if (borrowed.isEmpty()) told else told + inSight(borrowed)
         path += place
         for (i in 0 until node.childCount) {
             val child = node.getChild(i)
-            if (child == null) missing++ else visit(child, depth + 1, labelTaken || borrowed.isNotEmpty(), button)
+            if (child == null) missing++ else visit(child, depth + 1, toldNow, button)
         }
         path.removeAt(path.lastIndex)
         // The one that ends last has the others in it.
-        if (node.className?.contains("WebView") == true) pageParts = firstOnPage until found.size
+        if (isPage) pageParts = firstOnPage until found.size
+    }
+
+    /**
+     * True for something large that has the real contents in it, and takes clicks only to pass them on, as most of a page
+     * does on many websites. As a button it would swallow every text in it.
+     */
+    private fun takesClicksAsAWhole(node: AccessibilityNodeInfo, isNameless: Boolean): Boolean {
+        if (!isNameless || !(node.isClickable || node.isLongClickable) || node.isEditable || node.isCheckable || node.childCount == 0) return false
+        val bounds = Rect().also(node::getBoundsInScreen)
+        return bounds.intersect(screen) && bounds.height() > screen.height() / 2 && descendantTexts(node).isNotEmpty()
     }
 
     private fun ownLabel(node: AccessibilityNodeInfo): String {
@@ -406,7 +425,7 @@ class ScreenReader(private val service: AccessibilityService) {
         }
     }
 
-    private fun descendantText(node: AccessibilityNodeInfo): String {
+    private fun descendantTexts(node: AccessibilityNodeInfo): Set<String> {
         val parts = LinkedHashSet<String>()
         fun collect(current: AccessibilityNodeInfo, depth: Int) {
             for (i in 0 until current.childCount) {
@@ -418,16 +437,17 @@ class ScreenReader(private val service: AccessibilityService) {
             }
         }
         collect(node, 0)
-        return clean(parts.joinToString(" | "))
+        return parts
     }
 
-    private fun kind(node: AccessibilityNodeInfo): String {
+    /** @param isWhole see [takesClicksAsAWhole]. */
+    private fun kind(node: AccessibilityNodeInfo, isWhole: Boolean): String {
         val type = node.className?.toString()?.substringAfterLast('.').orEmpty()
         return when {
             node.isEditable -> FIELD
             node.isCheckable -> if ("Switch" in type || "Toggle" in type) "switch" else "checkbox"
             "Button" in type -> "button"
-            node.isClickable || node.isLongClickable -> if ("Image" in type) "icon" else "item"
+            !isWhole && (node.isClickable || node.isLongClickable) -> if ("Image" in type) "icon" else "item"
             node.isScrollable -> "scroll area"
             "WebView" in type -> PAGE
             "Image" in type -> "image"
@@ -466,6 +486,13 @@ class ScreenReader(private val service: AccessibilityService) {
         private const val MAX_NODES = 4_000
         private const val MAX_LABEL = 1_000 // The model is sent less than this, but the checks need to see prices near the end.
         private const val MAX_QUESTION = 300
+        private const val SEPARATOR = " | "
+
+        /** Those of the [parts] of a label of which the model sees at least the beginning. The others have to be listed by themselves. */
+        internal fun inSight(parts: Set<String>): Set<String> {
+            var length = 0
+            return parts.takeWhile { part -> (length < LABEL_IN_SIGHT).also { length += part.length + SEPARATOR.length } }.toSet()
+        }
 
         /** @param order counts from the top of the screen's contents to the end. */
         internal class Text(val order: Int, val path: List<Int>, val text: String)

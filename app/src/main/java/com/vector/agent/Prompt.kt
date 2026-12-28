@@ -19,7 +19,8 @@ class Observation(
     val pageIsMissing: Boolean = false,
 )
 
-private const val MAX_LABEL = 160
+/** How much of a label the model gets to see. */
+internal const val LABEL_IN_SIGHT = 160
 
 object Prompt {
 
@@ -101,7 +102,7 @@ object Prompt {
 
     private fun describe(element: UiElement, seen: Observation, coords: CoordStyle): String {
         val (x, y) = toModel(element.bounds.centerX(), element.bounds.centerY(), seen, coords)
-        val label = if (element.label.length > MAX_LABEL) element.label.take(MAX_LABEL) + "…" else element.label
+        val label = if (element.label.length > LABEL_IN_SIGHT) element.label.take(LABEL_IN_SIGHT) + "…" else element.label
         // Most of it is past the edge of the screen or of a list, and a touch would miss it.
         val isCutOff = minOf(element.bounds.width(), element.bounds.height()) < minOf(seen.screenWidth, seen.screenHeight) / 60
         val known = element.states + listOfNotNull(element.level?.let { "at $it%" }, "hardly visible, scroll to it first".takeIf { isCutOff && label.isNotEmpty() })

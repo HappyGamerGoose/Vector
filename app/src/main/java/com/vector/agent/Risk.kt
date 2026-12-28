@@ -323,8 +323,11 @@ object Risk {
     /** The name of the site that [url] is on, or null if it can't be told. */
     fun siteOf(url: String): String? = parse(url)?.host?.lowercase()?.removePrefix("www.")
 
+    /** Models write searches with spaces and other characters that a browser would put right by itself. */
+    private val UNENCODED = Regex("[ \"<>^`{|}]|%(?![0-9A-Fa-f]{2})")
+
     private fun parse(url: String): URI? = try {
-        URI(url.trim())
+        URI(url.trim().replace(UNENCODED) { "%%%02X".format(it.value[0].code) })
     } catch (_: URISyntaxException) {
         null
     }

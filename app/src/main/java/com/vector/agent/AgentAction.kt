@@ -26,7 +26,7 @@ class AgentAction private constructor(val name: String, val thought: String, pri
     val risky: Boolean get() = text("risky").trim().lowercase() !in setOf("", "false", "no", "none", "0", "0.0")
 
     fun text(key: String): String = if (args.isNull(key)) "" else Untrusted.visible(args.optString(key, ""))
-    fun flag(key: String): Boolean = args.optBoolean(key, false)
+    fun flag(key: String): Boolean = text(key).trim().lowercase() in setOf("true", "yes", "1", "1.0")
     fun number(key: String): Double? = args.optDouble(key, Double.NaN).takeIf { it.isFinite() }
 
     fun point(xKey: String = "x", yKey: String = "y"): Pair<Double, Double>? {
@@ -73,10 +73,15 @@ class AgentAction private constructor(val name: String, val thought: String, pri
 
     private fun at(point: Pair<Double, Double>?) = point?.let { (x, y) -> " at (${x.toInt()}, ${y.toInt()})" }.orEmpty()
 
-    /** The same for two steps that do the same thing, however the model explains or numbers them. */
-    fun essence(): String = args.keys().asSequence().toList().sorted()
+    /**
+     * The same for two steps that do the same thing, however the model explains or numbers them.
+     *
+     * @param grid how far apart two places can be and still count as the same. A model that points at something again
+     * rarely gives the very same numbers.
+     */
+    fun essence(grid: Int = 1): String = args.keys().asSequence().toList().sorted()
         .filter { it !in setOf("thought", "facts", "notes", "risky", "element") }
-        .joinToString { "$it=${args.opt(it)}" }
+        .joinToString { key -> "$key=${number(key)?.takeIf { key in PLACES }?.let { (it / grid).toInt() } ?: args.opt(key)}" }
 
     companion object {
         val NAMES = setOf(
@@ -88,6 +93,8 @@ class AgentAction private constructor(val name: String, val thought: String, pri
             "click" to "tap", "press" to "tap", "input" to "type", "input_text" to "type", "type_text" to "type",
             "launch_app" to "open_app", "finish" to "done", "complete" to "done",
         )
+
+        private val PLACES = setOf("x", "y", "x1", "y1", "x2", "y2")
 
         /** How many opening braces to try, so that a reply made of nothing else doesn't take forever. */
         private const val MAX_TRIES = 500

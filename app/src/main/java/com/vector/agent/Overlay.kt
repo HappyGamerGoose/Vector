@@ -37,6 +37,9 @@ class Overlay(private val service: AgentService) {
     private var message by mutableStateOf(CardMessage("", ""))
     private var closed = false
 
+    /** The last card of a run, until the owner has seen it. They may have been away when the task ended. */
+    private var result: CardMessage? = null
+
     private val letSleep = Runnable { setFlag(LayoutParams.FLAG_KEEP_SCREEN_ON, false) }
 
     /** The phone can be locked without its screen going off, and nothing tells an app about that. */
@@ -50,7 +53,10 @@ class Overlay(private val service: AgentService) {
     /** Once the service is off, Android refuses its windows, so late requests from a task that is ending are dropped. */
     private fun onMain(change: () -> Unit) = main.post { if (!closed) change() }
 
-    fun status(title: String, detail: String) = onMain { show(CardMessage(title, detail)) }
+    fun status(title: String, detail: String) = onMain {
+        result = null
+        show(CardMessage(title, detail))
+    }
 
     /** Shows a question and blocks the calling thread until the user answers. Interrupting the thread cancels it. */
     fun ask(title: String, detail: String, yes: String, no: String? = null, wantsText: Boolean = false): Reply {
@@ -65,17 +71,31 @@ class Overlay(private val service: AgentService) {
         return future.get()
     }
 
-    /** The last card of a run. It stays until the user closes it. */
+    /** The last card of a run. It stays until the user closes it, except while the phone is locked. */
     fun finish(title: String, detail: String, failed: Boolean = false) = onMain {
-        val close = CardMessage.Question(service.getString(R.string.close)) { _, _ -> remove() }
-        show(CardMessage(title, detail, if (failed) CardMessage.Mood.FAILED else CardMessage.Mood.DONE, close))
+        val close = CardMessage.Question(service.getString(R.string.close)) { _, _ ->
+            result = null
+            remove()
+        }
+        result = CardMessage(title, detail, if (failed) CardMessage.Mood.FAILED else CardMessage.Mood.DONE, close)
+        showResult()
+    }
+
+    private fun showResult() {
+        show(result ?: return)
         letSleep.run()
     }
+
+    /** For when the phone is unlocked, or its screen comes on without having been locked. */
+    fun showResultAgain() = onMain { if (card == null && !service.isLocked()) showResult() }
 
     fun dismiss() = onMain(::remove)
 
     /** Closes the last card of a run, but never a question or a task's progress. */
-    fun dismissResult() = onMain { if (message.mood == CardMessage.Mood.DONE || message.mood == CardMessage.Mood.FAILED) remove() }
+    fun dismissResult() = onMain {
+        result = null
+        if (message.mood == CardMessage.Mood.DONE || message.mood == CardMessage.Mood.FAILED) remove()
+    }
 
     /** For when the service is switched off. Call on the main thread. */
     fun close() {

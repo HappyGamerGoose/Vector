@@ -43,6 +43,8 @@ class AgentActionTest {
         assertEquals("one\ntwo", action.typedText())
         assertTrue(action.submits())
         assertFalse(AgentAction.parse("""{"action":"type","text":"one"}""").submits())
+        listOf("true", "\"yes\"", "1", "\"True\"").forEach { assertTrue(it, AgentAction.parse("""{"action":"type","text":"a","append":$it}""").flag("append")) }
+        listOf("false", "\"no\"", "0", "null", "\"\"").forEach { assertFalse(it, AgentAction.parse("""{"action":"type","text":"a","append":$it}""").flag("append")) }
     }
 
     @Test fun survivesNonsenseReplies() {

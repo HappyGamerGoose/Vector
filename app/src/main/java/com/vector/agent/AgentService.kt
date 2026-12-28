@@ -42,13 +42,19 @@ class AgentService : AccessibilityService() {
     private var cardWindow = -1
     private var agent: Agent? = null
 
-    private val screenOff = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) = phoneLocked()
+    private val screenSwitch = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == Intent.ACTION_SCREEN_OFF) phoneLocked() else overlay.showResultAgain()
+        }
     }
 
     override fun onServiceConnected() {
         overlay = Overlay(this)
-        registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        val switches = IntentFilter(Intent.ACTION_SCREEN_OFF).apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT) // The phone was unlocked.
+        }
+        registerReceiver(screenSwitch, switches)
         instance = this
         RunLog.notifyChange()
     }
@@ -73,7 +79,7 @@ class AgentService : AccessibilityService() {
         instance = null
         stopTask()
         if (::overlay.isInitialized) {
-            unregisterReceiver(screenOff)
+            unregisterReceiver(screenSwitch)
             overlay.close()
         }
         RunLog.notifyChange()
@@ -395,7 +401,15 @@ class AgentService : AccessibilityService() {
     fun typeAsKeyboard(text: String, append: Boolean): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
         val connection = inputMethod?.currentInputConnection ?: return false
-        if (!append) connection.performContextMenuAction(android.R.id.selectAll)
+        if (append) {
+            // The tap on the field may have put the cursor in the middle of the text.
+            connection.getSurroundingText(MAX_AROUND, MAX_AROUND, 0)?.takeIf { it.offset >= 0 }?.let {
+                val end = it.offset + it.text.length
+                connection.setSelection(end, end)
+            }
+        } else {
+            connection.performContextMenuAction(android.R.id.selectAll)
+        }
         connection.commitText(text, 1, null)
         Thread.sleep(250)
         return true

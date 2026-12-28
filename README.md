@@ -55,7 +55,7 @@ Install Vector from a computer. In some countries Google Play Protect blocks it 
 
 1. On the computer, download the APK from the [latest release](https://github.com/HappyGamerGoose/Vector/releases/latest) and get Google's [platform tools](https://developer.android.com/tools/releases/platform-tools), which include `adb`.
 2. On the phone, open **Settings > About phone** and tap **Build number** seven times. Then turn on **USB debugging** in **Developer options**.
-3. Connect the phone by USB, accept the prompt on it, and run `adb install Vector-1.6.apk`.
+3. Connect the phone by USB, accept the prompt on it, and run `adb install Vector-1.7.apk`.
 4. Turn **USB debugging** off again.
 
 ### Without a cable
@@ -65,7 +65,7 @@ You still need a computer, but it can reach the phone over Wi-Fi. Use a network 
 1. Do step 1 above. On the phone, tap **Build number** seven times as in step 2, then turn on **Wireless debugging** in **Developer options** instead of USB debugging.
 2. Tap **Wireless debugging** to open it, then **Pair device with pairing code**. On the computer, run `adb pair` followed by the address and port shown with the code, such as `adb pair 192.168.1.20:37099`, and enter the code.
 3. Close the code. Run `adb connect` with the address and port on the **Wireless debugging** screen. The port is a different one.
-4. Run `adb install Vector-1.6.apk`.
+4. Run `adb install Vector-1.7.apk`.
 5. Turn **Wireless debugging** off again.
 
 If `adb` reports more than one device, unplug the USB cable and close any emulator. Android's guide has [more about connecting over Wi-Fi](https://developer.android.com/tools/adb#connect-to-a-device-over-wi-fi).

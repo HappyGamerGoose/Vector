@@ -224,7 +224,7 @@ class Agent(
         val seen = observe() ?: return null
         if (badReplies == 0) {
             val same = previous?.let { unchanged(it, seen) } == true
-            if (same) history.last?.addNote("The screen looks the same as before.")
+            if (same) history.last?.addNote(if (pressed == null) LOOKS_THE_SAME else "$LOOKS_THE_SAME $MAY_HAVE_WORKED")
             if (!same) pressed?.let { changeOf(it, previous ?: return@let null, seen) }?.let { history.last?.addNote(it) }
             unmoved = pressed.takeIf { same }
         }
@@ -255,13 +255,14 @@ class Agent(
             }
         }
         val description = describe(action, seen)
+        val place = placeOf(action, seen)
         touchedBlindly = isBlind(action, seen)
         hint = ""
         val count = countOf(action, seen)
         if (count.isStuck) {
             loops.clear()
             askForAdvice(description, count.times)?.let {
-                history.add(turnOf(action, description, seen, "Not done again, because it kept leading back here. $it", keep = true))
+                history.add(turnOf(action, description, place, seen, "Not done again, because it kept leading back here. $it", keep = true))
                 return null
             }
         }
@@ -269,16 +270,16 @@ class Agent(
         pressed = null
         scrolls = if (action.name == "scroll" && action.text("until").isEmpty()) scrolls + 1 else 0
         overlay.status("Step $stepsTaken: $description", action.thought)
-        val step = listOf(action.essence(), targetOf(action, seen)?.label, wordsOn(seen))
+        val step = essenceOf(action, seen) to wordsOn(seen)
         val result = try {
             if (step in refusedSteps) REFUSED_BEFORE else perform(action, description, seen)
         } catch (e: InterruptedException) {
-            if (stopped == null) record(action, description, seen, "The phone was locked during this step, so it may or may not have happened.")
+            if (stopped == null) record(action, description, place, seen, "The phone was locked during this step, so it may or may not have happened.")
             throw e
         }
         if (REFUSED in result) refusedSteps += step
         if (count.isWorthAWarning) hint += " You have now done this ${count.times} times on this same screen. If it isn't getting you further, try something else."
-        record(action, description, seen, result)
+        record(action, description, place, seen, result)
         return null
     }
 
@@ -291,17 +292,17 @@ class Agent(
         return service.screenIsHidden()
     }
 
-    private fun record(action: AgentAction, description: String, seen: Observation, result: String) {
-        history.add(turnOf(action, description, seen, result, keep = action.name == "ask" || REFUSED in result))
-        RunLog.add(RunLog.Entry(description, action.thought, result))
+    private fun record(action: AgentAction, description: String, place: String, seen: Observation, result: String) {
+        history.add(turnOf(action, description, place, seen, result, keep = action.name == "ask" || REFUSED in result))
+        RunLog.add(RunLog.Entry(description + place, action.thought, result))
     }
 
     /** What stays of a step for the model, once the screenshot and the list of elements are gone. */
-    private fun turnOf(action: AgentAction, description: String, seen: Observation, result: String, keep: Boolean): Turn {
+    private fun turnOf(action: AgentAction, description: String, place: String, seen: Observation, result: String, keep: Boolean): Turn {
         val app = seen.content.app
         val field = if (action.name == "type") targetOf(action, seen)?.takeIf { it.name.isNotEmpty() }?.let(::nameOf) else null
         return Turn(
-            did = action.inFull(description, field.orEmpty()),
+            did = action.inFull(description + place, field?.plus(place).orEmpty()),
             result = result,
             facts = action.facts,
             why = action.thought,
@@ -377,9 +378,21 @@ class Agent(
     /** How often this step was taken on this screen lately. Asking the owner something doesn't count. */
     private fun countOf(action: AgentAction, seen: Observation): LoopCheck.Count {
         if (action.name == "ask" || action.name == "handoff") return LoopCheck.Count(1, 1)
-        val step = "${action.essence()} on ${targetOf(action, seen)?.label}"
+        val step = essenceOf(action, seen)
         val look = Look(wordsOn(seen), seen.thumbnail, seen.fingerprint.takeIf { touchedBlindly })
         return loops.count(look, step, isWait = action.name == "wait", brings = action.name == "type" || action.name == "open_url")
+    }
+
+    /** The same for two steps that do the same to the same thing. */
+    private fun essenceOf(action: AgentAction, seen: Observation): String {
+        val target = targetOf(action, seen)
+        // Every row of a list can have a "Delete".
+        val which = target?.let { "${it.label} ${seen.content.elements.filter { other -> other.label == it.label }.indexOf(it)}" }
+        // It makes no difference whether the model names a button by its number or points at it. On a slider or a map it does.
+        val isButton = (action.name == "tap" || action.name == "long_press") && target?.level == null && !isUndescribed(target, seen)
+        if (isButton) return "${action.name} on $which"
+        val width = if (config.coords == CoordStyle.PIXELS) seen.imageWidth else 1_000
+        return "${action.essence(maxOf(1, width / PLACES_ACROSS))} on $which"
     }
 
     private fun isBlind(action: AgentAction, seen: Observation): Boolean {
@@ -423,6 +436,7 @@ class Agent(
             "Vector doesn’t work on its own screens. Tap Continue to go on with the task, or Stop to end it.",
             yes = "Continue",
         )
+        previous = null
         service.goHome()
         history.add(Turn("(Vector's own screen)", "This app's own screens are off limits. You are back on the home screen."))
     }
@@ -430,6 +444,7 @@ class Agent(
     /** For screens that can't be seen. Nothing about them is sent to the model. */
     private fun leaveToOwner(title: String, why: String) {
         ask(title, "$why $DRAG_HINT", yes = "Continue")
+        previous = null // What the owner did there says nothing about whether the last step worked.
         history.add(Turn("(hidden screen)", "That led to a screen that is hidden from you, so the owner took over there. If you need something else from it, ask them instead of opening it again."))
     }
 
@@ -860,7 +875,7 @@ class Agent(
         }
         val (x, y) = point?.takeIf { (x, y) -> element?.bounds?.contains(x, y) != false }
             ?: checkNotNull(element).bounds.let { it.centerX() to it.centerY() }
-        checkStillFine(x, y, element, now, seen, approval)
+        checkStillFine(x, y, element, now, seen, approval, ::mustAskAbout)
         // Text goes into a field that is being typed in without touching it.
         if (element != null && !(action.name == "type" && element.field?.node?.isFocused == true)) {
             now.over(element, x, y)?.let { throw StepException("Nothing was touched, because ${nameOf(it)} is on top of that. Close that first, or wait for it to go.") }
@@ -871,11 +886,15 @@ class Agent(
     /**
      * The last check before a touch. Things move and appear while the model thinks and the owner decides, so what is there
      * now must be what the model chose, and must need no approval that the owner didn't give.
+     *
+     * @param needsApproval for anything that the touch would press.
      */
-    private fun checkStillFine(x: Int, y: Int, element: UiElement?, now: ScreenContent, seen: Observation, approval: Approval?) {
+    private fun checkStillFine(
+        x: Int, y: Int, element: UiElement?, now: ScreenContent, seen: Observation, approval: Approval?, needsApproval: (UiElement) -> Boolean,
+    ) {
         breakOffIfOver()
         if (now.isCovered(x, y, element, seen.content)) throw StepException(CHANGED)
-        val unapproved = now.hits(x, y, element ?: now.at(x, y)).filter(::mustAskAbout)
+        val unapproved = now.hits(x, y, element ?: now.at(x, y)).filter(needsApproval)
             .any { approval?.covers(it) != true }
         if (unapproved) throw StepException(CHANGED)
         val beside = approval?.beside.orEmpty()
@@ -1058,7 +1077,7 @@ class Agent(
         fun length(area: Rect) = if (vertical) area.height() else area.width()
         // The model may name the list or just something in it. Either way, scroll the list, if it is big enough to swipe in.
         val area = generateSequence(element?.node) { it.parent }
-            .filter { it.isScrollable }
+            .filter { it.isScrollable && (vertical || movesSideways(it) != false) }
             .map { node -> Rect().also(node::getBoundsInScreen) }
             .firstOrNull { it.intersect(visible) && length(it) >= length(visible) / 3 }
             ?: visible
@@ -1121,14 +1140,15 @@ class Agent(
         val (x2, y2) = endOf(action, seen) ?: return "The end is outside the screen."
         if (reader.keyboard()?.contains(x1, y1) == true) return "Don't swipe on the keyboard. Use \"type\", or \"back\" to close it."
         val now = freshScreen(seen)
+        fun needsApproval(element: UiElement) = mustAskAbout(element) && pressesOrSlides(action, element, seen)
         if (approval != null || isDrag(action)) {
             val element = seen.content.at(x1, y1)?.let { locate(it, now) ?: return CHANGED }
             if (element?.bounds?.contains(x1, y1) == false) return CHANGED
-            checkStillFine(x1, y1, element, now, seen, approval)
+            checkStillFine(x1, y1, element, now, seen, approval, ::needsApproval)
         }
         if (droppedOn(action, seen, now).any { approval?.covers(it) != true }) return CHANGED
         if (approval == null) {
-            val risky = now.hits(x1, y1, now.at(x1, y1)).any { mustAskAbout(it) && pressesOrSlides(action, it, seen) }
+            val risky = now.hits(x1, y1, now.at(x1, y1)).any(::needsApproval)
             if (risky || (config.confirmRisky && swipedRow(action, seen, now) != null)) return CHANGED
         }
         val done = if (isDrag(action)) service.drag(x1, y1, x2, y2) else service.swipe(x1, y1, x2, y2)
@@ -1169,6 +1189,13 @@ class Agent(
         }
     }
 
+    /** Which one it was, when there are several of the same name. Otherwise nobody can tell later which ones have been done. */
+    private fun placeOf(action: AgentAction, seen: Observation): String {
+        val target = targetOf(action, seen)?.takeIf { action.name in PRESSES && !isUndescribed(it, seen) } ?: return ""
+        if (seen.content.elements.none { it !== target && it.label == target.label }) return ""
+        return seen.content.beside(target).let { if (it.isEmpty()) "" else ", next to “${shorten(it)}”" }
+    }
+
     private fun nameOf(element: UiElement): String {
         val name = if (element.kind == ScreenReader.FIELD) element.name.removePrefix("hint: ") else element.name // Which is there for the model.
         return if (name.isEmpty()) "something without a name" else "“${shorten(name)}”"
@@ -1198,6 +1225,12 @@ class Agent(
         /** A clock that ticks doesn't make it a different screen. */
         private val CLOCK = Regex("\\d{1,2}:\\d{2}(:\\d{2})?")
         private const val THUMB = 32
+
+        private const val LOOKS_THE_SAME = "The screen looks the same as before."
+        private const val MAY_HAVE_WORKED = "The press may still have worked: some buttons give no sign. Don't repeat it if twice could be wrong, as with adding or sending."
+
+        /** Into how many places the width of the screen is divided, for telling whether a step goes to the same one again. */
+        private const val PLACES_ACROSS = 20
         private const val SHORT_LABEL = 40
         private const val MAX_CODES = 200
         private const val LONG_TEXT = 100

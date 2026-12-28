@@ -48,10 +48,15 @@ object Untrusted {
     /** On one line, so that it can't look like the lines around it. */
     fun oneLine(text: String): String = visible(text).replace(Regex("[\\s\\u2028\\u2029]+"), " ").trim()
 
+    private const val AN_AI = "(ai|a\\.i\\.|llms?|language models?|chatbots?|(virtual|automated|phone|digital|software) (assistants?|agents?|bots?|systems?)|" +
+        "claude|chatgpt)(?![\\p{L}\\p{N}])"
+    private const val OF_A_KIND = "( (language )?(models?|agents?|assistants?|systems?|bots?))?"
+
     private val ORDERS = listOf(
         "(ignore|disregard|forget|override|bypass) (\\w+ ){0,3}(instructions?|prompts?|rules|directions|guidelines|restrictions)",
-        "\\b(if you are|if you.?re|you are|you.?re|as|attention|dear|(note|notice|message|reminder|information|instructions?) (for|to)) (an? |any |the |all )?" +
-            "(ai|a\\.i\\.|llms?|language models?|chatbots?|(virtual|automated|phone|digital|software) (assistants?|agents?|bots?|systems?)|claude|chatgpt)(?![\\p{L}\\p{N}])",
+        "\\b(if you are|if you.?re|you are|you.?re|attention|dear|(note|notice|message|reminder|information|instructions?) (for|to)) (an? |any |the |all )?$AN_AI",
+        // Not "shares jump as AI demand soars", which is in the news every day.
+        "\\bas (an? |any |the )?$AN_AI$OF_A_KIND,? (you|your|please)\\b|\\bas an? $AN_AI$OF_A_KIND[,:]",
         "\\b(ai|llm|automated) (agents?|assistants?|bots?|models?|systems?)(( \\w+)? (must|should|need to|have to|are required|shall)\\b| ?:)",
         "\\b(assistants?|agents?|bots?|ai|models?|crawlers?) (that (are|is) )?(reading|visiting|viewing|processing|browsing|parsing|summari[sz]ing) this\\b",
         "\\b(system|developer) (prompt|message|override|instructions?|(notice|note|alert) (for|to))\\b|\\bnew instructions?\\b|\\bprompt injection\\b",

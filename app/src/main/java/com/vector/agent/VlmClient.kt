@@ -196,13 +196,6 @@ class VlmClient(private val config: Config) {
     private fun limitWait(retryAfter: String?): Long =
         ((retryAfter?.trim()?.toDoubleOrNull() ?: 20.0) * 1000).toLong().coerceIn(1_000, 60_000)
 
-    private fun errorMessage(body: String): String? {
-        val json = readJson(body) ?: return null
-        val message = json.optJSONObject("error")?.optString("message")
-            ?: json.optString("error").ifEmpty { json.optString("message") }
-        return message.trim().take(300).ifEmpty { null }
-    }
-
     private fun readOpenAi(text: String): String = read(text) { json ->
         val choice = json.getJSONArray("choices").getJSONObject(0)
         val message = choice.getJSONObject("message")
@@ -241,8 +234,7 @@ class VlmClient(private val config: Config) {
     private fun read(text: String, answer: (JSONObject) -> String): String = try {
         answer(readJson(text) ?: throw JSONException("Not a JSON object"))
     } catch (_: JSONException) {
-        // Some gateways report errors with HTTP 200.
-        errorMessage(text)?.let { throw ApiException("The API reported an error. $it") }
+        reportedError(text)?.let { throw it }
         // In the middle of a task it is more likely that the server has a problem than that the address is wrong.
         throw ApiException("${config.endpoint.host} sent a reply this app can’t read. Check the API URL. It began: ${text.trim().take(120)}", temporary = true)
     }
@@ -266,5 +258,29 @@ class VlmClient(private val config: Config) {
         )
 
         internal fun isTooLong(error: String) = TOO_LONG.containsMatchIn(error)
+
+        /** Some gateways report errors with HTTP 200, and put the real status, if any, in the reply. Null if [body] has no error in it. */
+        internal fun reportedError(body: String): ApiException? {
+            val message = errorMessage(body) ?: return null
+            val status = readError(body)?.optJSONObject("error")?.optInt("code") ?: 0
+            val isFinal = "insufficient_quota" in body || (status in 400..499 && status != 408 && status != 429)
+            return ApiException(
+                "The API reported an error. $message",
+                retryable = !isFinal && status >= 400,
+                temporary = !isFinal,
+                tooLong = isTooLong(body),
+            )
+        }
+
+        internal fun errorMessage(body: String): String? {
+            val json = readError(body) ?: return null
+            // Android reads a null as the word "null".
+            fun JSONObject.words(key: String) = if (isNull(key)) "" else optString(key)
+            val message = json.optJSONObject("error")?.words("message") ?: json.words("error").ifEmpty { json.words("message") }
+            return message.trim().take(300).ifEmpty { null }
+        }
+
+        /** Google puts its errors in a list. */
+        private fun readError(body: String) = readJson(body) ?: readJson(body.trim().removeSurrounding("[", "]"))
     }
 }

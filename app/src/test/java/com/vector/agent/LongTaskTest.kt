@@ -2,6 +2,7 @@ package com.vector.agent
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -241,6 +242,34 @@ class LongTaskTest {
         val again = AgentAction.parse("""{"action":"tap","notes":"other","facts":"Milk is €1","element":4,"thought":"again"}""")
         assertEquals("Milk is €1", again.facts)
         assertEquals(action.essence(), again.essence())
+    }
+
+    @Test fun almostTheSamePlaceIsTheSamePlace() {
+        fun tap(x: Int, y: Int) = AgentAction.parse("""{"action":"tap","x":$x,"y":$y}""").essence(grid = 35)
+        assertEquals(tap(340, 920), tap(343, 917))
+        assertNotEquals(tap(340, 920), tap(400, 920))
+        assertNotEquals(tap(340, 920), tap(340, 980))
+        val loops = LoopCheck<String> { a, b -> a == b }
+        assertTrue((0..15).map { loops.count("a game", tap(340 + it % 4, 920 + it % 3)) }.last().isStuck)
+    }
+
+    @Test fun aLongLabelTakesOnlyTheTextsThatTheModelSees() {
+        assertEquals(setOf("Ann", "Lunch?"), ScreenReader.inSight(setOf("Ann", "Lunch?")))
+        assertEquals(setOf("Ann", "x".repeat(300)), ScreenReader.inSight(linkedSetOf("Ann", "x".repeat(300), "€4.20")))
+        assertEquals(emptySet<String>(), ScreenReader.inSight(emptySet()))
+    }
+
+    @Test fun anErrorInASuccessfulReplyIsUsuallyOverSoon() {
+        val busy = VlmClient.reportedError("""{"error":{"message":"Upstream overloaded","code":502}}""")!!
+        assertTrue(busy.temporary && busy.retryable && "Upstream overloaded" in busy.message!!)
+        val unknown = VlmClient.reportedError("""{"error":"try later"}""")!!
+        assertTrue(unknown.temporary && !unknown.retryable)
+        val full = VlmClient.reportedError("""{"error":{"message":"maximum context length is 32768 tokens","code":400}}""")!!
+        assertTrue(full.tooLong && !full.temporary)
+        assertFalse(VlmClient.reportedError("""{"error":{"message":"No credits left","code":402}}""")!!.temporary)
+        assertEquals(null, VlmClient.reportedError("""{"error":null,"choices":[]}"""))
+        assertEquals(null, VlmClient.reportedError("<html>Bad gateway</html>"))
+        assertEquals("Model is overloaded", VlmClient.errorMessage("""[{"error":{"code":503,"message":"Model is overloaded"}}]"""))
     }
 
     @Test fun aStepIsWrittenOutInFullForTheModel() {
