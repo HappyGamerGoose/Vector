@@ -253,6 +253,28 @@ class LongTaskTest {
         assertTrue((0..15).map { loops.count("a game", tap(340 + it % 4, 920 + it % 3)) }.last().isStuck)
     }
 
+    @Test fun whatTheOwnerAnsweredStaysWhole() {
+        val answer = (1..450).joinToString(" ") { "word$it" }
+        val history = History()
+        history.add(Turn("Ask the owner: “What should the mail say?”", "The owner answered: \"$answer\".", keep = true))
+        (1..500).forEach { history.add(step(it)) }
+        assertTrue(answer in history.toString())
+        assertFalse(answer in History().apply { add(Turn("Tap “OK”", answer)) }.toString())
+        while (history.shrink()) Unit
+        assertTrue(history.toString().length < 5_000)
+    }
+
+    @Test fun aPressAvoidsWhatElseIsThere() {
+        val row = 0..1000 to 2000..2200
+        fun place(taken: (Int, Int) -> Boolean) = freePlace(row.first, row.second, taken)
+        assertEquals(500 to 2100, place { _, _ -> false })
+        assertEquals("a bar over its lower part", 500 to 2040, place { _, y -> y >= 2060 })
+        assertEquals("a button in the middle", 500 to 2040, place { x, y -> x in 400..600 && y in 2050..2150 })
+        assertEquals("a wide one", 200 to 2100, place { x, _ -> x in 210..900 })
+        assertEquals("all of it", null, place { _, _ -> true })
+        assertEquals(7 to 9, freePlace(7..7, 9..9) { _, _ -> false })
+    }
+
     @Test fun aLongLabelTakesOnlyTheTextsThatTheModelSees() {
         assertEquals(setOf("Ann", "Lunch?"), ScreenReader.inSight(setOf("Ann", "Lunch?")))
         assertEquals(setOf("Ann", "x".repeat(300)), ScreenReader.inSight(linkedSetOf("Ann", "x".repeat(300), "€4.20")))

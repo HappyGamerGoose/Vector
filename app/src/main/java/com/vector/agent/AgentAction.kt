@@ -22,8 +22,13 @@ class AgentAction private constructor(val name: String, val thought: String, pri
     /** True when there is an "element" that isn't a number. */
     val hasUnclearElement: Boolean get() = element == null && text("element").isNotBlank()
 
-    /** Models also write "yes" or 1 for true. Anything that isn't clearly a no counts as a yes. */
-    val risky: Boolean get() = text("risky").trim().lowercase() !in setOf("", "false", "no", "none", "0", "0.0")
+    /**
+     * Models also write "yes" or 1 for true. Anything that isn't clearly a no counts as a yes. What only involves the owner
+     * needs no approval first, however risky the thing is that they are asked about.
+     */
+    val risky: Boolean get() = name !in OWNERS_PART && text("risky").trim().lowercase() !in setOf("", "false", "no", "none", "0", "0.0")
+
+    fun has(key: String): Boolean = !args.isNull(key)
 
     fun text(key: String): String = if (args.isNull(key)) "" else Untrusted.visible(args.optString(key, ""))
     fun flag(key: String): Boolean = text(key).trim().lowercase() in setOf("true", "yes", "1", "1.0")
@@ -48,10 +53,10 @@ class AgentAction private constructor(val name: String, val thought: String, pri
     }
 
     /** What the model wants to remember. */
-    val notes: String get() = text("notes")
+    val notes: String get() = text("notes").takeUnless(NOTHING::matches).orEmpty()
 
     /** What later steps need from the screen. It is all that the model will know of it by then. */
-    val facts: String get() = text("facts")
+    val facts: String get() = text("facts").takeUnless(NOTHING::matches).orEmpty()
 
     /**
      * The step for the model to look back on. [description] is for the owner, and short. The model also needs what it can't
@@ -95,6 +100,10 @@ class AgentAction private constructor(val name: String, val thought: String, pri
         )
 
         private val PLACES = setOf("x", "y", "x1", "y1", "x2", "y2")
+        private val OWNERS_PART = setOf("ask", "handoff", "wait")
+
+        /** How models put it when they have nothing to write down. Taken as notes, it would replace the real ones. */
+        private val NOTHING = Regex("[\\s\\p{P}]*(none|nothing( new)?|empty|null|n/?a|no (new )?(facts|notes))?[\\s\\p{P}]*", RegexOption.IGNORE_CASE)
 
         /** How many opening braces to try, so that a reply made of nothing else doesn't take forever. */
         private const val MAX_TRIES = 500
@@ -116,8 +125,10 @@ class AgentAction private constructor(val name: String, val thought: String, pri
          * A model that talks about what it sees may quote an action from the screen, such as one that a web page wants it
          * to take. So when a reply has several with words in between, there is no telling which one it means. Several in
          * a row are a plan, of which only the first can be right: the screen will have changed by the second.
+         *
+         * @param ownersWords what the model was told of, in which it couldn't see everything as it was written.
          */
-        fun parse(reply: String): AgentAction {
+        fun parse(reply: String, ownersWords: String = ""): AgentAction {
             val text = reply.replace(REASONING, "")
             var found: JSONObject? = null
             var foundEnd = 0
@@ -138,14 +149,15 @@ class AgentAction private constructor(val name: String, val thought: String, pri
                 foundEnd = end + 1
                 start = text.indexOf('{', foundEnd)
             }
-            return fromJson(found ?: throw BadReplyException("The reply had no JSON object with an \"action\"."))
+            return fromJson(found ?: throw BadReplyException("The reply had no JSON object with an \"action\"."), ownersWords)
         }
 
-        private fun fromJson(json: JSONObject): AgentAction {
+        private fun fromJson(json: JSONObject, ownersWords: String): AgentAction {
             val raw = json.optString("action").trim().lowercase()
             val name = ALIASES[raw] ?: raw
             if (name !in NAMES) throw BadReplyException("\"$raw\" is not one of the actions.")
             json.put("action", name)
+            (json.opt("text") as? String)?.let { json.put("text", Prompt.withTags(it, ownersWords)) }
             // Some vision models always answer with "coordinate": [x, y].
             json.optJSONArray("coordinate")?.takeIf { !json.has("x") }?.let {
                 val (x, y) = it.optDouble(0) to it.optDouble(1)

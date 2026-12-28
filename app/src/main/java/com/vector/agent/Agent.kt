@@ -231,7 +231,7 @@ class Agent(
         previous = seen
         touchedBlindly = false
         if (seen.content.orders != null) sawOrders = true
-        seenCodes += Risk.oneTimeCodes(seen.content.elements.map { it.label })
+        seenCodes += Risk.oneTimeCodes(seen.content.texts)
         while (seenCodes.size > MAX_CODES) seenCodes.remove(seenCodes.first())
 
         breakOffIfOver()
@@ -240,7 +240,7 @@ class Agent(
         breakOffIfOver()
 
         val action = try {
-            AgentAction.parse(reply)
+            AgentAction.parse(reply, ownersWords)
         } catch (e: BadReplyException) {
             return notUnderstood(reply.trim(), e.message.orEmpty())
         }
@@ -262,6 +262,7 @@ class Agent(
         if (count.isStuck) {
             loops.clear()
             askForAdvice(description, count.times)?.let {
+                forgetLastStep()
                 history.add(turnOf(action, description, place, seen, "Not done again, because it kept leading back here. $it", keep = true))
                 return null
             }
@@ -278,9 +279,16 @@ class Agent(
             throw e
         }
         if (REFUSED in result) refusedSteps += step
+        if (action.name == "ask") forgetLastStep()
         if (count.isWorthAWarning) hint += " You have now done this ${count.times} times on this same screen. If it isn't getting you further, try something else."
         record(action, description, place, seen, result)
         return null
+    }
+
+    /** For when what the screen looks like next says nothing about whether the last step worked. */
+    private fun forgetLastStep() {
+        previous = null
+        pressed = null
     }
 
     /** Not for the moment that Android takes to show a new window, or to start this service again. */
@@ -324,6 +332,7 @@ class Agent(
         }
         badReplies = 0
         ask("The model lost its way", "$problem It said: ${reply.take(200)}\n\n$TRY_AGAIN", yes = "Continue")
+        forgetLastStep()
         return null
     }
 
@@ -401,7 +410,7 @@ class Agent(
     }
 
     /** The same for two screens that say the same. */
-    private fun wordsOn(seen: Observation): Int = seen.content.elements.map { it.label.replace(CLOCK, "") to it.states }.hashCode()
+    private fun wordsOn(seen: Observation): Int = seen.content.texts.map { it.replace(CLOCK, "") }.hashCode()
 
     /** Null when the owner has none, and the task should carry on as it was. */
     private fun askForAdvice(description: String, times: Int): String? {
@@ -426,7 +435,7 @@ class Agent(
         if (Risk.hasCardNumber(reply)) return "The answer had a card number in it, so it was not passed on. Use \"handoff\" for those."
         ownersWords += "\n$reply"
         refusedSteps.clear() // They may have changed their mind.
-        return "The owner answered: \"$reply\"."
+        return "The owner answered: \"${reply.replace("\n", "\\n")}\"." // Written as in JSON, because each step is kept on one line.
     }
 
     /** The model must not be able to change its own safeguards, or where the screen is sent. */
@@ -670,8 +679,9 @@ class Agent(
             "notifications" -> global(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS)
             "quick_settings" -> global(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
             "wait" -> {
-                sleep(((action.number("seconds") ?: 2.0).coerceIn(0.5, MAX_WAIT_S) * 1000).toLong())
-                "Waited."
+                val seconds = action.number("seconds") ?: 2.0
+                sleep((seconds.coerceIn(0.5, MAX_WAIT_S) * 1000).toLong())
+                if (seconds <= MAX_WAIT_S) "Waited." else "Waited ${MAX_WAIT_S.toInt()} seconds, which is the most at a time."
             }
             "ask" -> askOwner(action.text("question").trim())
             "handoff" -> {
@@ -700,6 +710,8 @@ class Agent(
 
     /** Steps that would press something they aren't meant to. */
     private fun whyNot(action: AgentAction, target: UiElement?, seen: Observation): String? {
+        // Taken for an empty one, it would clear the field.
+        if (action.name == "type" && !action.has("text")) return "Give what to type in \"text\"."
         if (action.name == "type" && target != null && target.field == null) {
             return "That isn't a text field. Tap it if it opens one, then type without \"element\"."
         }
@@ -722,7 +734,7 @@ class Agent(
             action.name == "swipe" -> startOf(action, seen)
             action.name !in PRESSES -> null
             action.name == "type" && target?.node?.isFocused == true -> null // Then there is no need to touch it.
-            action.element != null -> target?.bounds?.let { it.centerX() to it.centerY() }
+            action.element != null -> target?.let { spotOn(it, seen.content) }
             else -> action.point()?.let { Prompt.toScreen(it, seen, config.coords) }
         } ?: return emptyList()
         val hits = seen.content.hits(x, y, target ?: seen.content.at(x, y))
@@ -866,6 +878,9 @@ class Agent(
         return if (inList || same.looksRisky()) null else same
     }
 
+    private fun spotOn(element: UiElement, screen: ScreenContent) =
+        screen.spotOn(element, gap = (BUTTON_REACH_DP * service.resources.displayMetrics.density).toInt())
+
     private fun findSpot(action: AgentAction, target: UiElement?, seen: Observation, approval: Approval?): Spot {
         val now = freshScreen(seen)
         val element = target?.let { locate(it, now) ?: throw StepException(CHANGED) }
@@ -874,7 +889,7 @@ class Agent(
             Prompt.toScreen(given, seen, config.coords) ?: throw StepException("That point is outside the screen.")
         }
         val (x, y) = point?.takeIf { (x, y) -> element?.bounds?.contains(x, y) != false }
-            ?: checkNotNull(element).bounds.let { it.centerX() to it.centerY() }
+            ?: spotOn(checkNotNull(element), now)
         checkStillFine(x, y, element, now, seen, approval, ::mustAskAbout)
         // Text goes into a field that is being typed in without touching it.
         if (element != null && !(action.name == "type" && element.field?.node?.isFocused == true)) {
@@ -1072,14 +1087,23 @@ class Agent(
         val vertical = direction == "up" || direction == "down"
         val element = target?.let { locate(it, freshScreen(seen)) ?: return CHANGED }
 
-        // Swiping over the keyboard would type, so keep above it.
-        val visible = Rect(0, 0, seen.screenWidth, reader.keyboard()?.top ?: seen.screenHeight)
         fun length(area: Rect) = if (vertical) area.height() else area.width()
-        // The model may name the list or just something in it. Either way, scroll the list, if it is big enough to swipe in.
+        val shortest = 2 * MIN_SWIPE_DP * service.resources.displayMetrics.density
+        // Swiping over the keyboard would type, so keep above it.
+        val screen = Rect(0, 0, seen.screenWidth, reader.keyboard()?.top ?: seen.screenHeight)
+        // Swiping next to a menu or a dialog would close it.
+        val window = if (element == null) service.rootInActiveWindow else ancestors(element.node).lastOrNull() ?: element.node
+        val visible = window?.takeIf { it.packageName != service.packageName }
+            ?.let { root -> Rect().also(root::getBoundsInScreen) }
+            ?.takeIf { it.intersect(screen) && length(it) >= shortest } ?: screen
+        // The model may name the list or just something in it. Either way, scroll the list. A small one, such as a wheel to
+        // choose the hour with, is meant only if it is named itself.
+        fun isMeant(node: AccessibilityNodeInfo, place: Rect) = length(place) >= length(visible) / 3 ||
+            (node == element?.node && length(place) >= shortest && (!vertical || movesSideways(node) != true))
         val area = generateSequence(element?.node) { it.parent }
             .filter { it.isScrollable && (vertical || movesSideways(it) != false) }
-            .map { node -> Rect().also(node::getBoundsInScreen) }
-            .firstOrNull { it.intersect(visible) && length(it) >= length(visible) / 3 }
+            .map { node -> node to Rect().also(node::getBoundsInScreen) }
+            .firstOrNull { (node, place) -> place.intersect(visible) && isMeant(node, place) }?.second
             ?: visible
         val across = if (area === visible && element != null && !vertical) element.bounds.centerY() else area.centerY()
 
@@ -1113,6 +1137,7 @@ class Agent(
     private fun scrollUntil(wanted: String, seen: Observation, move: () -> Boolean): String {
         val known = seen.content.elements.map { it.label }.filter { it.contains(wanted, ignoreCase = true) }
         val again = if (known.isEmpty()) "" else " again"
+        fun placesIn(screen: ScreenContent) = screen.elements.map { it.label to it.bounds }
         var before = emptyList<Pair<String, Rect>>()
         var still = 0
         for (times in 1..MAX_SCROLLS) {
@@ -1124,11 +1149,11 @@ class Agent(
             val screen = reader.read(seen.screenWidth, seen.screenHeight)
             // Without this, a page that can't be read would look like one that has come to its end.
             if (service.isBrowser(screen.app) && isPageMissing(screen, seen.screenHeight)) return "Scrolled $times times. $NO_SEARCH"
-            val now = screen.elements.map { it.label to it.bounds }
+            val now = placesIn(screen)
             if (now.any { (label, _) -> label.contains(wanted, ignoreCase = true) && label !in known }) return "Scrolled $times times. “$wanted” came up$again."
             // Many lists load more only once their end is in sight.
             still = if (now == before) still + 1 else 0
-            if (still == 2) return "Scrolled to the end. “$wanted” didn't come up$again."
+            if (still == 2) return if (now == placesIn(seen.content)) "Scrolled $times times. $NOTHING_MOVED" else "Scrolled to the end. “$wanted” didn't come up$again."
             before = now
         }
         return "Scrolled $MAX_SCROLLS times, and “$wanted” hasn't come up$again yet. There may be more."
@@ -1235,9 +1260,11 @@ class Agent(
         private const val MAX_CODES = 200
         private const val LONG_TEXT = 100
         private const val MIN_SWIPE_DP = 48
+        private const val BUTTON_REACH_DP = 16
         private const val MAX_SCROLLS = 30
         private const val MANY_SCROLLS = 3
         private const val NOT_SCROLLED = "Android cancelled the scroll."
+        private const val NOTHING_MOVED = "Nothing in the list of elements has moved. This is the end, or the app doesn't say what is in this part. Look at the screenshot, and if there is more, scroll without \"until\"."
         private const val NO_SEARCH = "\"until\" doesn't work here, because the browser doesn't say what is on this page. Scroll without it, and look at the screenshots."
         private const val ONLY_IN_PICTURE = "If what you mean is in the screenshot but not in the list, leave out \"element\" and give its \"x\" and \"y\"."
         private const val LOAD_AGAIN = "If parts of this page keep missing from the list, loading the page again usually brings them back, but clears what was typed into it."

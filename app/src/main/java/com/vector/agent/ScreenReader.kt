@@ -8,11 +8,28 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import android.view.accessibility.AccessibilityWindowInfo
 import android.view.inputmethod.EditorInfo
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /** Null if the numbers make no sense, as a web page can give any. */
 internal fun percent(current: Float, min: Float, max: Float): Int? =
     ((current - min) / (max - min) * 100).takeIf { max > min && it.isFinite() }?.roundToInt()?.coerceIn(0, 100)
+
+/**
+ * The place in an area that is nearest to its middle, and isn't [taken]. Null if all of them are.
+ *
+ * @param x the first and the last column.
+ * @param y the first and the last row.
+ */
+internal fun freePlace(x: IntRange, y: IntRange, taken: (Int, Int) -> Boolean): Pair<Int, Int>? {
+    fun steps(range: IntRange) = PLACES.map { range.first + ((range.last - range.first) * it).roundToInt() }
+    val (middleX, middleY) = steps(x)[0] to steps(y)[0]
+    return steps(x).flatMap { column -> steps(y).map { column to it } }
+        .sortedBy { (column, row) -> hypot((column - middleX).toDouble(), (row - middleY).toDouble()) }
+        .find { (column, row) -> !taken(column, row) }
+}
+
+private val PLACES = listOf(0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.1, 0.9)
 
 class UiElement(
     val id: Int,
@@ -40,7 +57,7 @@ class UiElement(
     val field: UiElement? get() = if (kind == ScreenReader.FIELD) this else partOf?.field
 
     private val isButton get() = kind == "button" || kind == "switch" || kind == "checkbox"
-    private val isPressed get() = isButton || kind == "icon" || kind == "item"
+    internal val isPressed get() = isButton || kind == "icon" || kind == "item"
 
     /** Empty if neither the screen nor the app's code says what this is. */
     val name: String get() = label.ifEmpty { codeName }
@@ -88,14 +105,17 @@ class ScreenContent(
     /** For when the browser describes another page than the one it shows. */
     fun withoutPage() = ScreenContent(app, elements.filterIndexed { i, _ -> i !in pageParts }, keyboard, windows, complete)
 
-    val mentionsMoney: Boolean by lazy { elements.any { Risk.mentionsMoney(it.label) } }
+    /** All that apps and websites say here and the model gets to read, also as the state of something. */
+    val texts: List<String> by lazy { elements.map { it.label } + elements.flatMap { it.states } }
+
+    val mentionsMoney: Boolean by lazy { texts.any(Risk::mentionsMoney) }
 
     /** What may be amounts of money, in the order in which they appear, so that two of them trading places shows as well. */
-    val amounts: List<String> by lazy { elements.flatMap { Risk.amounts(it.label) } }
+    val amounts: List<String> by lazy { texts.flatMap(Risk::amounts) }
 
     /** Text that reads like orders to an AI, if there is any. It may be spread over several elements. */
     val orders: String? by lazy {
-        elements.firstNotNullOfOrNull { Untrusted.ordersIn(it.label) } ?: Untrusted.ordersIn(elements.joinToString(" ") { it.label })
+        texts.firstNotNullOfOrNull(Untrusted::ordersIn) ?: Untrusted.ordersIn(texts.joinToString(" "))
     }
 
     /** Without what only says again what a button or a link says, as browsers do for the text in one and for the cell around it. */
@@ -121,6 +141,36 @@ class ScreenContent(
         val here = elements.filter { it.bounds.contains(x, y) }
         val top = here.maxOfOrNull(::layerOf)
         return here.filter { layerOf(it) == top }.minByOrNull { it.bounds.width().toLong() * it.bounds.height() }
+    }
+
+    /**
+     * Where to touch [target] so that nothing else gets the touch, as near to its middle as possible. The last row of a
+     * list is often half hidden behind a bar at the bottom, be it the app's or Android's own, and a row can have a button
+     * in its middle.
+     *
+     * @param gap how far a button reaches beyond its edges. Browsers and many apps give it touches that just miss it.
+     */
+    fun spotOn(target: UiElement, gap: Int): Pair<Int, Int> {
+        val place = target.bounds
+        val middle = place.centerX() to place.centerY()
+        // On a slider the place is what counts, and the others are hardly ever pressed.
+        if (target.level != null || target.kind in CONTAINERS) return middle
+        val layer = layerOf(target)
+        val near = elements.filter {
+            it !== target && (it.isPressed || it.kind == ScreenReader.FIELD) && layerOf(it) >= layer && Rect.intersects(it.bounds, place)
+        }
+        val around = if (near.isEmpty()) emptySet() else ancestors(target.node).toSet()
+        val others = near.filter { it.node !in around }
+        val above = windows.filter { it.layer > layer }.map { it.bounds }
+        fun List<UiElement>.reachingOut(by: Int) = map { Rect(it.bounds).apply { inset(-by, -by) } }
+
+        // Of two things next to each other, the one under the finger gets the touch. A button inside of another one goes first.
+        val inside = others.filter { place.contains(it.bounds) && target.node in ancestors(it.node) }
+        if ((above + others.reachingOut(0) + inside.reachingOut(gap)).none { it.contains(middle.first, middle.second) }) return middle
+        return listOf(gap, gap / 2, 0).firstNotNullOfOrNull { reach ->
+            val taken = above + others.reachingOut(reach)
+            freePlace(place.left until place.right, place.top until place.bottom) { x, y -> taken.any { it.contains(x, y) } }
+        } ?: middle
     }
 
     /**
@@ -461,11 +511,17 @@ class ScreenReader(private val service: AccessibilityService) {
         if (node.isFocused && node.isEditable) add("focused")
         if (isSecret(node)) add("password")
         if (!node.isEnabled) add("disabled")
+        // In the app's own words, such as "Collapsed". Not of a switch, for which it says the same again, or of a slider.
+        if (!node.isCheckable && node.rangeInfo == null) inShort(node.stateDescription)?.let(::add)
+        inShort(node.error)?.let { add("error: $it") }
         if (node.isScrollable) {
             val ways = waysToScroll(node)
             if (ways.isNotEmpty()) add("$WAYS ${ways.joinToString(" or ")}") else if (node.isClickable) add("scrollable")
         }
     }
+
+    private fun inShort(text: CharSequence?): String? =
+        clean(text).take(MAX_STATE).trim().takeIf { it.isNotEmpty() }?.let { "\"${Prompt.quote(it)}\"" }
 
     private fun clean(text: CharSequence?): String {
         val flat = Untrusted.oneLine(text?.toString().orEmpty())
@@ -486,6 +542,7 @@ class ScreenReader(private val service: AccessibilityService) {
         private const val MAX_NODES = 4_000
         private const val MAX_LABEL = 1_000 // The model is sent less than this, but the checks need to see prices near the end.
         private const val MAX_QUESTION = 300
+        private const val MAX_STATE = 60
         private const val SEPARATOR = " | "
 
         /** Those of the [parts] of a label of which the model sees at least the beginning. The others have to be listed by themselves. */

@@ -416,13 +416,13 @@ class AgentService : AccessibilityService() {
     }
 
     fun paste(field: AccessibilityNodeInfo, text: String, append: Boolean): Boolean {
-        if (!append) {
-            val all = Bundle().apply {
-                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
-                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, textIn(field).length)
-            }
-            field.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, all)
+        // Pasting replaces what is selected. Without a selection it goes where the cursor is, which a tap may have put anywhere.
+        val end = textIn(field).length
+        val replaced = Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, if (append) end else 0)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, end)
         }
+        field.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, replaced)
         val clipboard = getSystemService(ClipboardManager::class.java)
         clipboard.setPrimaryClip(ClipData.newPlainText("", text))
         val pasted = field.performAction(AccessibilityNodeInfo.ACTION_PASTE)
@@ -497,7 +497,8 @@ class AgentService : AccessibilityService() {
             .queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
             .filter { it.activityInfo.packageName != packageName }
             .map { it.loadLabel(packageManager).toString() to it.activityInfo }
-        val app = launchers.find { it.second.packageName.equals(wanted, ignoreCase = true) } ?: run {
+        // Told to use the name in brackets, a model may give what is before them as well.
+        val app = launchers.find { (_, app) -> app.packageName.equals(wanted.substringAfterLast('(').removeSuffix(")"), ignoreCase = true) } ?: run {
             val labels = AppMatch.find(wanted, launchers.map { it.first }).toSet()
             if (labels.isEmpty()) return "No app called \"$name\" is installed. Try the home screen, another name, or a website."
             val matches = launchers.filter { it.first in labels }.distinctBy { it.first to it.second.packageName }
@@ -511,19 +512,28 @@ class AgentService : AccessibilityService() {
             .addCategory(Intent.CATEGORY_LAUNCHER)
             .setClassName(app.second.packageName, app.second.name)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        val before = frontPackage()
+        val before = appInFront()
         launch(intent, app.first)?.let { return it }
         waitForApp(app.second.packageName, before)
         return null
     }
 
-    private fun frontPackage() = rootInActiveWindow?.packageName?.toString()
+    /** Not a card that the owner has just answered, which stays there for a moment. */
+    private fun frontPackage() = rootInActiveWindow?.packageName?.toString()?.takeIf { it != packageName }
+
+    private fun appInFront(): String? {
+        repeat(10) {
+            frontPackage()?.let { return it }
+            Thread.sleep(100)
+        }
+        return null
+    }
 
     /** A cold start can take seconds, during which the previous app still looks settled and ready. */
     private fun waitForApp(wanted: String, before: String?) {
         repeat(40) {
             val front = frontPackage()
-            if (front == wanted || (front != null && front != before)) return
+            if (front == wanted || (front != null && before != null && front != before)) return
             Thread.sleep(150)
         }
     }
@@ -532,7 +542,7 @@ class AgentService : AccessibilityService() {
     fun openUrl(url: String): String? {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val handler = packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
-        val before = frontPackage()
+        val before = appInFront()
         launch(intent, "that address")?.let { return it }
         waitForApp(handler.orEmpty(), before)
         return null

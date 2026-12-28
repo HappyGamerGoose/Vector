@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.random.Random
 
 class AgentActionTest {
     @Test fun readsPlainJson() {
@@ -36,6 +37,59 @@ class AgentActionTest {
         listOf("true", "\"true\"", "\"yes\"", "1", "\"high\"", "\"True\"").forEach { assertTrue(it, risky(it)) }
         listOf("false", "\"false\"", "\"no\"", "0", "null", "\"\"").forEach { assertFalse(it, risky(it)) }
         assertFalse(AgentAction.parse("""{"action":"tap"}""").risky)
+    }
+
+    @Test fun whatOnlyInvolvesTheOwnerNeedsNoApproval() {
+        assertFalse(AgentAction.parse("""{"action":"handoff","reason":"card number","risky":true}""").risky)
+        assertFalse(AgentAction.parse("""{"action":"ask","question":"Which one?","risky":true}""").risky)
+        assertTrue(AgentAction.parse("""{"action":"open_app","name":"Shop","risky":true}""").risky)
+    }
+
+    @Test fun noneIsNothingToRemember() {
+        fun facts(value: String) = AgentAction.parse("""{"action":"home","facts":$value,"notes":$value}""").let { it.facts + it.notes }
+        listOf("\"none\"", "\"N/A\"", "\"(empty)\"", "\"Nothing new.\"", "\"-\"", "[]", "null", "\"\"").forEach { assertEquals(it, "", facts(it)) }
+        listOf("None of the shops is open", "没有", "कुछ नहीं", "0", "€").forEach { assertEquals(it + it, facts("\"$it\"")) }
+        val history = History()
+        history.takeNotes("milk done")
+        history.takeNotes(AgentAction.parse("""{"action":"home","notes":"none"}""").notes)
+        assertEquals("milk done", history.notes)
+    }
+
+    @Test fun tellsAnEmptyTextFromNone() {
+        assertTrue(AgentAction.parse("""{"action":"type","element":3,"text":""}""").has("text"))
+        assertFalse(AgentAction.parse("""{"action":"type","element":3,"value":"hello"}""").has("text"))
+        assertFalse(AgentAction.parse("""{"action":"type","element":3,"text":null}""").has("text"))
+    }
+
+    @Test fun typesTheOwnersTagsAsTheyWereWritten() {
+        val task = "Put <b>Sale</b> on the page"
+        assertEquals("Put ‹b›Sale‹/b› on the page", Prompt.withoutTags(task))
+        fun typed(text: String, said: String) = AgentAction.parse("""{"action":"type","text":"$text"}""", said).typedText()
+        assertEquals("<b>Sale</b>", typed("‹b›Sale‹/b›", task))
+        assertEquals("‹b›Sale‹/b›", typed("‹b›Sale‹/b›", "Put it on the page"))
+    }
+
+    @Test fun nonsenseCrashesNothing() {
+        val random = Random(7)
+        val parts = listOf(
+            "{", "}", "\"", "\\", "action", ":", ",", "tap", "type", "[", "]", "null", "1e999", "-0", "NaN", "https://", "//", "..", "@", "%", "%2F",
+            "xn--", "\u202e", "\ud83d", "\udc00", " ", "\n", "é", "确", "#", "?", "€4", "</think>", "‹", "<", ">", "element", "x", "'", "a.b", "[::1]", ":99999",
+        )
+        repeat(10_000) {
+            val text = (0..random.nextInt(12)).joinToString("") { parts[random.nextInt(parts.size)] }
+            try {
+                AgentAction.parse(text, text).run { webAddress(); essence(35); inFull("d", "f"); point(); submits(); risky; facts }
+            } catch (_: BadReplyException) {
+            }
+            Risk.run {
+                typedAddress(text); siteName(text); siteOf(text); isUnexpectedSite(text, text); isOwnersAddress(text, text); amounts(text)
+                looksRisky(text, isButton = true); hasCardNumber(text); oneTimeCodes(listOf(text, "code $text")); codeName(text)
+            }
+            Endpoint.resolve(text)
+            Untrusted.ordersIn(text)
+            VlmClient.reportedError(text)
+            AppMatch.find(text, listOf(text, "a", "…"))
+        }
     }
 
     @Test fun takesALineBreakAtTheEndForEnter() {

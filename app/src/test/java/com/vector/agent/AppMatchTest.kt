@@ -25,6 +25,15 @@ class AppMatchTest {
         assertEquals(listOf("Messages", "Messages"), AppMatch.find("messages", labels + "Messages"))
     }
 
+    @Test fun takesOnlyWholeWordsForTheNameOfAnApp() {
+        assertEquals(emptyList<String>(), AppMatch.find("PhonePe", labels + "Phone"))
+        assertEquals(listOf("Clock"), AppMatch.find("the Clock app", labels))
+        assertEquals(listOf("YouTube Music"), AppMatch.find("You Tube Music", labels))
+        assertEquals(listOf("Gmail"), AppMatch.find("Mail", labels + "Gmail"))
+        assertEquals(listOf("支付宝"), AppMatch.find("支付宝应用", labels + "支付宝"))
+        assertEquals(emptyList<String>(), AppMatch.find("Google", listOf("…", "Maps")))
+    }
+
     @Test fun doesNotGuessFromVeryShortNames() {
         assertEquals(emptyList<String>(), AppMatch.find("Netflix", labels))
         assertEquals(emptyList<String>(), AppMatch.find("lo", labels))

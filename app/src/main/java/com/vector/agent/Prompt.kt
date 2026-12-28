@@ -114,8 +114,17 @@ object Prompt {
     /** Keeps text on screen from posing as part of the prompt around it, or from saying things that a person wouldn't see. */
     internal fun quote(text: String) = withoutTags(text).replace('"', '\'')
 
-    /** For text that has quotation marks of its own, such as JSON. */
-    internal fun withoutTags(text: String) = Untrusted.visible(text).replace('<', '‹').replace('>', '›')
+    /** For text that has quotation marks of its own, such as JSON. What isn't a tag stays, because the model may have to type it: "I <3 you". */
+    internal fun withoutTags(text: String) = Untrusted.visible(text).replace(TAG) { "‹${it.groupValues[1]}${if (it.value.endsWith('>')) "›" else ""}" }
+
+    /** Undoes that for the tags that the owner gave in [ownersWords], so that they get typed as they were meant. */
+    internal fun withTags(text: String, ownersWords: String) = text.replace(CHANGED_TAG) { match ->
+        "<${match.groupValues[1]}>".takeIf { it in ownersWords } ?: match.value
+    }
+
+    /** Not "<anna@example.com>", as mail programs write it. */
+    private val TAG = Regex("<(?!\\s*[^<>\\s@]+@[^<>\\s@]+>)(\\s*[/!?\\p{L}][^<>]*)>?")
+    private val CHANGED_TAG = Regex("‹([^‹›]*)›")
 
     private fun toModel(x: Int, y: Int, seen: Observation, coords: CoordStyle): Pair<Int, Int> = when (coords) {
         CoordStyle.PIXELS -> x * seen.imageWidth / seen.screenWidth to y * seen.imageHeight / seen.screenHeight

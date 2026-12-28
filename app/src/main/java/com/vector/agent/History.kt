@@ -27,7 +27,7 @@ class Turn(
     val why = quoted(why, MAX_WHY).removeSuffix(".")
     val app = quoted(app, MAX_PLACE)
     val page = quoted(page, MAX_PLACE)
-    var result = tidy(result, MAX_RESULT)
+    var result = tidy(result, if (keep) MAX_ANSWER else MAX_RESULT)
         private set
     val hint = tidy(hint, MAX_RESULT)
 
@@ -44,6 +44,9 @@ class Turn(
         const val MAX_WHY = 300
         const val MAX_PLACE = 100
         const val MAX_RESULT = 1_500
+
+        /** The owner may have written out a whole message that is to be sent. */
+        const val MAX_ANSWER = 4_000
 
         /** The model and the screen have a say in these texts, so they mustn't look like lines of their own, or like tags. */
         fun tidy(text: String, longest: Int): String {
@@ -182,7 +185,8 @@ class History {
             turn.why.isEmpty() || (!isLatest && facts.isNotEmpty()) -> ""
             else -> " Why: \"${if (isLatest) turn.why else cut(turn.why, MAX_OLD)}\"."
         }
-        val longest = if (isLatest) Int.MAX_VALUE else if (turn.keep) MAX_KEPT else MAX_OLD
+        // All of what the owner said, unless this is for a model that can't read much.
+        val longest = if (isLatest) Int.MAX_VALUE else if (turn.keep) maxLength / 5 else MAX_OLD
         // That a tap was a tap needs no saying, once the model has seen what came of it.
         val result = when {
             isLatest -> "\n   Result: ${turn.result} ${turn.hint}".trimEnd()
@@ -225,7 +229,6 @@ class History {
         const val WARN_AHEAD = 1_000
         const val MAX_NOTES = 6_000
         const val MAX_OLD = 200
-        const val MAX_KEPT = 400
         const val MAX_FOLDED = 60
         const val MAX_PARTS = 8
 
