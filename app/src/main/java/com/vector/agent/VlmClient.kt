@@ -26,6 +26,21 @@ class ApiException(
     val tooLong: Boolean = false,
 ) : Exception(message)
 
+/** How long a task that is under way waits when the model can't be reached. Nobody may be there to help, for example at night. */
+object Patience {
+    private const val OFTEN = 9
+    private const val SELDOM = 24
+    private const val SHORT_MS = 30_000L
+    private const val LONG_MS = 300_000L
+
+    /** What to wait after so many [failures] in a row, or null when it is time to ask the owner, after about two hours. */
+    fun waitAfter(failures: Int): Long? = when {
+        failures < OFTEN -> SHORT_MS
+        failures < OFTEN + SELDOM -> LONG_MS
+        else -> null
+    }
+}
+
 /** Sends one prompt and one image to an OpenAI-compatible or Anthropic endpoint and returns the text reply. */
 class VlmClient(private val config: Config) {
     @Volatile private var active: HttpURLConnection? = null
@@ -228,7 +243,8 @@ class VlmClient(private val config: Config) {
     } catch (_: JSONException) {
         // Some gateways report errors with HTTP 200.
         errorMessage(text)?.let { throw ApiException("The API reported an error. $it") }
-        throw ApiException("${config.endpoint.host} sent a reply this app can’t read. Check the API URL. It began: ${text.trim().take(120)}")
+        // In the middle of a task it is more likely that the server has a problem than that the address is wrong.
+        throw ApiException("${config.endpoint.host} sent a reply this app can’t read. Check the API URL. It began: ${text.trim().take(120)}", temporary = true)
     }
 
     private fun joinText(parts: JSONArray): String = buildString {

@@ -20,6 +20,10 @@ object RunLog {
     /** The latest ones. A task can go on for days. */
     val entries = CopyOnWriteArrayList<Entry>()
 
+    /** How many earlier ones are no longer in [entries]. */
+    @Volatile var dropped = 0
+        private set
+
     /** Called on the main thread whenever anything above changes. */
     var onChange: (() -> Unit)? = null
 
@@ -28,6 +32,7 @@ object RunLog {
 
     fun start(task: String) {
         entries.clear()
+        dropped = 0
         this.task = task
         summary = ""
         state = State.RUNNING
@@ -35,7 +40,10 @@ object RunLog {
     }
 
     fun add(entry: Entry) {
-        if (entries.size >= MAX_ENTRIES) entries.removeAt(0)
+        if (entries.size >= MAX_ENTRIES) {
+            entries.removeAt(0)
+            dropped++
+        }
         entries += entry
         notifyChange()
     }

@@ -164,7 +164,13 @@ class Overlay(private val service: AgentService) {
         card.maxHeight = minOf(room, maxOf(room * 2 / 3, (MIN_ROOM_DP * density).toInt()))
         params.width = minOf(screen.width(), (MAX_WIDTH_DP * density).toInt())
         params.y = (params.y + distance).coerceIn(bars.top, maxOf(bars.top, lowest))
-        if (add) windows.addView(card, params) else windows.updateViewLayout(card, params)
+        if (!add) return windows.updateViewLayout(card, params)
+        try {
+            windows.addView(card, params)
+        } catch (_: WindowManager.BadTokenException) {
+            this.card = null
+            service.cardRefused()
+        }
     }
 
     private fun setFlag(flag: Int, on: Boolean) {

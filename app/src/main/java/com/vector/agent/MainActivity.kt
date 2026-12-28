@@ -70,6 +70,7 @@ class MainActivity : ComponentActivity() {
             task = RunLog.task,
             summary = RunLog.summary,
             steps = RunLog.entries.toList(),
+            earlierSteps = RunLog.dropped,
         )
     }
 }

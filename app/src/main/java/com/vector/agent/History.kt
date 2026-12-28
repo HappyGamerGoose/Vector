@@ -10,6 +10,7 @@ package com.vector.agent
  * @param app where it was.
  * @param page the address, in a browser that shows it.
  * @param keep for what the owner said, which counts for the whole task.
+ * @param hint advice for the next step only. It isn't repeated with every later one.
  */
 class Turn(
     did: String,
@@ -19,6 +20,7 @@ class Turn(
     app: String = "",
     page: String = "",
     val keep: Boolean = false,
+    hint: String = "",
 ) {
     val did = tidy(did, MAX_DID)
     val facts = quoted(facts, MAX_FACTS).removeSuffix(".")
@@ -27,6 +29,7 @@ class Turn(
     val page = quoted(page, MAX_PLACE)
     var result = tidy(result, MAX_RESULT)
         private set
+    val hint = tidy(hint, MAX_RESULT)
 
     /** Orders to the model that it copied from a screen would otherwise outlast the screen, and look like its own words. */
     val holdsOrders = Untrusted.ordersIn(this.facts) != null
@@ -181,7 +184,11 @@ class History {
         }
         val longest = if (isLatest) Int.MAX_VALUE else if (turn.keep) MAX_KEPT else MAX_OLD
         // That a tap was a tap needs no saying, once the model has seen what came of it.
-        val result = if (!isLatest && turn.result in ROUTINE) "" else "\n   Result: ${cut(turn.result, longest)}"
+        val result = when {
+            isLatest -> "\n   Result: ${turn.result} ${turn.hint}".trimEnd()
+            turn.result in ROUTINE -> ""
+            else -> "\n   Result: ${cut(turn.result, longest)}"
+        }
         return "${line.first}. $place${facts}Step: ${cut(turn.did, longest)}.$why$result"
     }
 

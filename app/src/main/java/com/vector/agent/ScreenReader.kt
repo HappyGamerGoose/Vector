@@ -7,6 +7,7 @@ import android.text.InputType
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import android.view.accessibility.AccessibilityWindowInfo
+import android.view.inputmethod.EditorInfo
 import kotlin.math.roundToInt
 
 /** Null if the numbers make no sense, as a web page can give any. */
@@ -253,6 +254,10 @@ fun fieldName(field: AccessibilityNodeInfo): String = Untrusted.oneLine(
 /** True for fields that only the owner should fill in, including passwords that an app shows, and codes it doesn't mark as secret. */
 fun isSecret(node: AccessibilityNodeInfo): Boolean = node.isPassword ||
     (node.isEditable && (isPasswordType(node.inputType) || Risk.isAboutSecret(fieldName(node))))
+
+/** The same for a field of which only the keyboard knows. */
+fun isSecret(info: EditorInfo): Boolean =
+    isPasswordType(info.inputType) || Risk.isAboutSecret(listOfNotNull(info.hintText, info.label, info.fieldName).joinToString(" "))
 
 /** Not the "visible password" type, which many apps use only to switch off suggestions. */
 private fun isPasswordType(type: Int) = when (type and (InputType.TYPE_MASK_CLASS or InputType.TYPE_MASK_VARIATION)) {

@@ -35,7 +35,7 @@ object Prompt {
         {"action": "open_url", "url": "https://..."}  Opens a web address.
         {"action": "tap", "element": 12}  or  {"action": "tap", "x": 340, "y": 910}
         {"action": "long_press", "element": 12}  or with x and y
-        {"action": "type", "element": 5, "text": "hello", "submit": true}  Replaces the field's text. "submit" presses the keyboard's search or enter key; leave it out if you don't want that. "append": true keeps the existing text. Leave out "element" to use the focused field. "element" must be a field: tap anything else first, such as a search button.
+        {"action": "type", "element": 5, "text": "hello", "submit": true}  Replaces the field's text. "submit" presses the keyboard's search or enter key; leave it out if you don't want that. "append": true keeps the existing text and puts yours right behind it, so begin with a space or \n if it needs one. This taps the field too, so don't tap it first. Leave out "element" to use the focused field. "element" must be a field: tap anything else first, such as a search button.
         {"action": "scroll", "direction": "down", "element": 7}  "down" shows what is further down. Also up, left, right. Leave out "element" to scroll the whole screen. A scroll area that "can scroll up" but not down is at its end.
         {"action": "scroll", "direction": "down", "until": "umbrella"}  Goes on scrolling until that word comes up, or comes up again if it is on the screen already. Use this to find something in a long list, page or feed.
         {"action": "swipe", "x1": 100, "y1": 900, "x2": 100, "y2": 300}  "hold": true presses and holds first, to drag something from one place to the other.
@@ -84,8 +84,8 @@ object Prompt {
         appendLine()
         appendLine("<screen app=\"${quote(seen.content.app)}\"${sizeOf(seen, coords)}>")
         if (seen.content.elements.isEmpty()) appendLine("This screen doesn't describe its elements. Work from the screenshot.")
+        if (seen.pageIsMissing) appendLine("The browser doesn't say what is on this page. These are only the browser's own buttons, so their numbers don't stand for anything on the page. To press something on the page, give its coordinates in the screenshot. If that doesn't work either, load the page again, for example with the refresh button in the browser's menu.")
         seen.content.listed.forEach { appendLine(describe(it, seen, coords)) }
-        if (seen.pageIsMissing) appendLine("The browser doesn't say what is on this page, so it isn't in the list. If there is more in the screenshot, load the page again, for example with the refresh button in the browser's menu. That usually helps.")
         if (seen.content.unlisted > 0) appendLine("${seen.content.unlisted} more elements are on screen but not listed. Use coordinates for those.")
         if (seen.content.goesOn(seen.screenHeight)) appendLine("The screen doesn't show all of it. There is more further down.")
         if (seen.content.keyboard != null) appendLine("The keyboard is open. \"back\" closes it.")

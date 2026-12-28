@@ -68,6 +68,9 @@ class Agent(
     /** Apps that take no notice of a touch by an accessibility service, but do of a click, like Android's Files. */
     private val untouchable = HashSet<String>()
     private var stepsTaken = 0
+
+    /** Advice that belongs to the step that is being carried out. */
+    private var hint = ""
     private var badReplies = 0
     private var failures = 0
 
@@ -91,8 +94,8 @@ class Agent(
     /** How many of the last steps only scrolled on. */
     private var scrolls = 0
 
-    /** How often this task has opened each address. */
-    private val opened = HashMap<String, Int>()
+    /** At which steps this task has lately opened each address. */
+    private val opened = HashMap<String, List<Int>>()
 
     /** One-time codes that were on a screen. They must not end up in a chat, or on a page that asks for them. */
     private val seenCodes = LinkedHashSet<String>()
@@ -101,6 +104,12 @@ class Agent(
 
     @Volatile private var stopped: Outcome? = null
     @Volatile private var finished = false
+
+    /**
+     * Set when the phone gets locked, until [waitForOwner] takes over. An interruption alone can get lost: Android's own
+     * code ignores one that comes while it waits for an app to describe its screen.
+     */
+    @Volatile private var locked = false
 
     val isWorking: Boolean get() = stopped == null && !finished
 
@@ -113,7 +122,19 @@ class Agent(
 
     /** For when the phone gets locked. Whatever is going on is broken off, and [waitForOwner] takes over. */
     fun pause() {
-        if (stopped == null && isAlive) interrupt()
+        if (stopped != null || !isAlive) return
+        locked = true
+        interrupt()
+    }
+
+    /** Called before anything is sent or touched. */
+    private fun breakOffIfOver() {
+        if (stopped != null || locked || service.isLocked()) throw InterruptedException()
+    }
+
+    private fun ask(title: String, detail: String, yes: String, no: String? = null, wantsText: Boolean = false): Overlay.Reply {
+        breakOffIfOver() // Nobody should have to answer for a task that is over, or on a locked phone.
+        return overlay.ask(title, detail, yes, no, wantsText)
     }
 
     fun uses(other: Config?): Boolean = other != null && config.isSameAs(other)
@@ -173,10 +194,11 @@ class Agent(
         previous = null
         while (true) {
             try {
+                locked = false
                 while (service.isLocked()) sleep(500)
                 service.phoneUnlocked(this)
-                overlay.ask("Paused", "The phone was locked, so this task waited. Tap Continue to go on with it.\n\n$task", yes = "Continue")
-                break
+                ask("Paused", "The phone was locked, so this task waited. Tap Continue to go on with it.\n\n$task", yes = "Continue")
+                if (!locked) break
             } catch (e: InterruptedException) { // Locked again, or stopped.
                 if (stopped != null) throw e
             }
@@ -187,7 +209,7 @@ class Agent(
     /** One look and one step. Null when the task goes on. */
     private fun step(): Outcome? {
         service.waitUntilSettled(actedAt)
-        if (service.isLocked()) throw InterruptedException()
+        breakOffIfOver()
         if (service.ownAppInFront()) {
             leaveOwnApp()
             return null
@@ -203,6 +225,7 @@ class Agent(
         if (badReplies == 0) {
             val same = previous?.let { unchanged(it, seen) } == true
             if (same) history.last?.addNote("The screen looks the same as before.")
+            if (!same) pressed?.let { changeOf(it, previous ?: return@let null, seen) }?.let { history.last?.addNote(it) }
             unmoved = pressed.takeIf { same }
         }
         previous = seen
@@ -211,10 +234,10 @@ class Agent(
         seenCodes += Risk.oneTimeCodes(seen.content.elements.map { it.label })
         while (seenCodes.size > MAX_CODES) seenCodes.remove(seenCodes.first())
 
+        breakOffIfOver()
         overlay.status("Step ${stepsTaken + 1}", "Thinking")
         val reply = nextReply(seen) ?: return null
-        stopped?.let { return it }
-        if (service.isLocked()) throw InterruptedException()
+        breakOffIfOver()
 
         val action = try {
             AgentAction.parse(reply)
@@ -233,10 +256,11 @@ class Agent(
         }
         val description = describe(action, seen)
         touchedBlindly = isBlind(action, seen)
-        val times = timesTaken(action, seen)
-        if (times >= STUCK) {
+        hint = ""
+        val count = countOf(action, seen)
+        if (count.isStuck) {
             loops.clear()
-            askForAdvice(description, times)?.let {
+            askForAdvice(description, count.times)?.let {
                 history.add(turnOf(action, description, seen, "Not done again, because it kept leading back here. $it", keep = true))
                 return null
             }
@@ -253,9 +277,8 @@ class Agent(
             throw e
         }
         if (REFUSED in result) refusedSteps += step
-        val warning = if (times < REPEATING) "" else
-            " You have now done this $times times on this same screen. If it isn't getting you further, try something else."
-        record(action, description, seen, result + warning)
+        if (count.isWorthAWarning) hint += " You have now done this ${count.times} times on this same screen. If it isn't getting you further, try something else."
+        record(action, description, seen, result)
         return null
     }
 
@@ -285,20 +308,21 @@ class Agent(
             app = service.appName(app).takeIf { it != app }.orEmpty(), // Some, such as the home screen, have no name that Vector can see.
             page = if (service.isBrowser(app)) addressBar(seen.content)?.substringAfter("://").orEmpty() else "",
             keep = keep,
+            hint = hint.trim(),
         )
     }
 
     private fun notUnderstood(reply: String, why: String): Outcome? {
         // One that doesn't even try, such as an advert, is no help to the model, and would be sent again with every step.
         val said = if ("\"action\"" in reply) reply.take(300) else "(no action)"
-        history.add(Turn(said, "Not understood: $why Reply with only the JSON object."))
+        history.add(Turn(said, "Not understood.", hint = "$why Reply with only the JSON object."))
         if (++badReplies < MAX_BAD_REPLIES) return null
         val problem = "The model didn’t answer in the format this app needs."
         if (stepsTaken == 0) {
             return Outcome(RunLog.State.FAILED, "$problem A stronger vision model may work. It said: ${reply.take(200)}")
         }
         badReplies = 0
-        overlay.ask("The model lost its way", "$problem It said: ${reply.take(200)}\n\n$TRY_AGAIN", yes = "Continue")
+        ask("The model lost its way", "$problem It said: ${reply.take(200)}\n\n$TRY_AGAIN", yes = "Continue")
         return null
     }
 
@@ -312,12 +336,13 @@ class Agent(
         previous = null
         if (!e.tooLong || !history.shrink()) {
             if (stepsTaken == 0) throw e // Nothing is lost by ending here, and most likely something in Settings is wrong.
-            if (e.temporary && ++failures < MAX_FAILURES) {
+            val wait = if (e.temporary) Patience.waitAfter(++failures) else null
+            if (wait != null) {
                 overlay.status("Waiting for the model", "${e.message} Vector keeps trying.")
-                sleep(RETRY_MS)
+                sleep(wait)
             } else {
                 failures = 0
-                overlay.ask("The model isn’t answering", "${e.message}\n\n$TRY_AGAIN", yes = "Continue")
+                ask("The model isn’t answering", "${e.message}\n\n$TRY_AGAIN", yes = "Continue")
             }
         }
         null
@@ -350,11 +375,11 @@ class Agent(
     }
 
     /** How often this step was taken on this screen lately. Asking the owner something doesn't count. */
-    private fun timesTaken(action: AgentAction, seen: Observation): Int {
-        if (action.name == "ask" || action.name == "handoff") return 1
+    private fun countOf(action: AgentAction, seen: Observation): LoopCheck.Count {
+        if (action.name == "ask" || action.name == "handoff") return LoopCheck.Count(1, 1)
         val step = "${action.essence()} on ${targetOf(action, seen)?.label}"
         val look = Look(wordsOn(seen), seen.thumbnail, seen.fingerprint.takeIf { touchedBlindly })
-        return loops.count(look, step, isWait = action.name == "wait")
+        return loops.count(look, step, isWait = action.name == "wait", brings = action.name == "type" || action.name == "open_url")
     }
 
     private fun isBlind(action: AgentAction, seen: Observation): Boolean {
@@ -369,7 +394,7 @@ class Agent(
     private fun askForAdvice(description: String, times: Int): String? {
         val question = "It has tried this $times times on the same screen: $description.\n\n" +
             "Tell it what to do instead, or leave this empty to let it carry on. $NO_SECRETS"
-        val reply = overlay.ask("Is Vector stuck?", question, yes = "Continue", wantsText = true).text.trim()
+        val reply = ask("Is Vector stuck?", question, yes = "Continue", wantsText = true).text.trim()
         return if (reply.isEmpty()) null else takeAnswer(reply)
     }
 
@@ -379,7 +404,7 @@ class Agent(
             return "Not asked. The owner must never tell you a password, PIN, code or card number. Use \"handoff\" so that they enter it themselves."
         }
         val warning = if (Risk.isAboutCode(question)) "$NO_SECRETS $NEVER_TELL" else NO_SECRETS
-        return takeAnswer(overlay.ask("The model asks", "$question\n\n$warning", yes = "Send", wantsText = true).text)
+        return takeAnswer(ask("The model asks", "$question\n\n$warning", yes = "Send", wantsText = true).text)
     }
 
     /** What to tell the model about the owner's [reply]. */
@@ -393,7 +418,7 @@ class Agent(
 
     /** The model must not be able to change its own safeguards, or where the screen is sent. */
     private fun leaveOwnApp() {
-        overlay.ask(
+        ask(
             "Paused",
             "Vector doesn’t work on its own screens. Tap Continue to go on with the task, or Stop to end it.",
             yes = "Continue",
@@ -404,8 +429,8 @@ class Agent(
 
     /** For screens that can't be seen. Nothing about them is sent to the model. */
     private fun leaveToOwner(title: String, why: String) {
-        overlay.ask(title, "$why $DRAG_HINT", yes = "Continue")
-        history.add(Turn("(protected screen)", "The owner handled a screen you couldn't see."))
+        ask(title, "$why $DRAG_HINT", yes = "Continue")
+        history.add(Turn("(hidden screen)", "That led to a screen that is hidden from you, so the owner took over there. If you need something else from it, ask them instead of opening it again."))
     }
 
     // --- Looking ---
@@ -416,11 +441,15 @@ class Agent(
         var suspicious = false
         while (true) {
             val bitmap = service.screenshot()
-            val seen = describeScreen(bitmap)
+            val (seen, isBlank) = try {
+                describeScreen(bitmap).let { it to (bitmap != null && isBlankedOut(bitmap, it.content)) }
+            } finally {
+                bitmap?.recycle() // They are large, and Android lets hundreds of megabytes of them pile up otherwise.
+            }
             // Any of these can have come up since the last check, and then nothing about the screen may be sent.
             if (service.isLocked() || service.ownAppInFront() || service.screenIsHidden()) return null
             // Apps such as banks mark their windows secure, and Android blanks them out of screenshots.
-            if (service.hasSecureWindow() || (bitmap != null && isBlankedOut(bitmap, seen.content))) {
+            if (service.hasSecureWindow() || isBlank) {
                 if (suspicious) {
                     leaveToOwner(
                         "This screen is protected",
@@ -455,7 +484,9 @@ class Agent(
         val outdated = inBrowser && pages.isOutdated(partsOf(found), addressBar(found), thumbnail)
         val content = if (outdated) found.withoutPage() else found
         val jpeg = picture?.let {
-            ByteArrayOutputStream().apply { coverPasswords(it, content, width, height).compress(Bitmap.CompressFormat.JPEG, 80, this) }.toByteArray()
+            val covered = coverPasswords(it, content, width, height)
+            ByteArrayOutputStream().apply { covered.compress(Bitmap.CompressFormat.JPEG, 80, this) }.toByteArray()
+                .also { _ -> if (covered !== it) covered.recycle() }
         }
         val fingerprint = picture?.let {
             val top = it.height / 12
@@ -463,6 +494,7 @@ class Agent(
             it.getPixels(pixels, 0, it.width, 0, top, it.width, it.height - top)
             pixels.contentHashCode()
         }
+        if (picture !== bitmap) picture?.recycle()
         val pageIsMissing = inBrowser && isPageMissing(content, height)
         return Observation(content, width, height, imageWidth, imageHeight, jpeg, thumbnail, fingerprint ?: 0, pageIsMissing)
     }
@@ -524,6 +556,31 @@ class Agent(
         return true
     }
 
+    /**
+     * What a press did to the thing itself, such as a star. A model that takes the new name "Starred" for what the next
+     * press will do presses again, and that undoes it.
+     */
+    private fun changeOf(pressed: UiElement, before: Observation, seen: Observation): String? {
+        if (pressed.kind !in TOGGLES || pressed.label.isEmpty() || pressed.label.length > SHORT_LABEL) return null
+        val old = before.content.elements
+        val new = seen.content.elements
+        // Many web pages put a new button in the place of the old one. The title before it shows whether it is for the same thing.
+        fun isThere(element: UiElement) =
+            element.kind == pressed.kind && element.bounds.contains(pressed.bounds.centerX(), pressed.bounds.centerY())
+        fun titleOf(place: Int, elements: List<UiElement>) =
+            elements.take(maxOf(place, 0)).lastOrNull { it.kind !in TOGGLES && it.label.isNotEmpty() }?.label?.substringBefore(" | ")
+        val now = new.find { it.node == pressed.node && it.kind == pressed.kind } ?: run {
+            val title = titleOf(old.indexOfFirst(::isThere), old) ?: return null
+            new.find(::isThere)?.takeIf { titleOf(new.indexOf(it), new) == title } ?: return null
+        }
+        val name = Prompt.quote(pressed.label)
+        return when {
+            now.label.isNotEmpty() && now.label != pressed.label -> "Where it said \"$name\", it now says \"${Prompt.quote(shorten(now.label))}\"."
+            now.states != pressed.states && now.states.isNotEmpty() -> "\"$name\" is now ${now.states.joinToString(", ")}."
+            else -> null
+        }
+    }
+
     private fun unchanged(before: Observation, now: Observation): Boolean {
         fun summary(seen: Observation) = seen.content.elements.map { Triple(it.label, it.bounds, it.states) }
         if (summary(before) != summary(now) || (touchedBlindly && before.fingerprint != now.fingerprint)) return false
@@ -550,7 +607,13 @@ class Agent(
         // Otherwise a step meant for one thing would go to whatever has the focus.
         if (action.hasUnclearElement) throw StepException("\"element\" must be a number from the list.")
         action.element?.let {
-            if (target == null && action.name in TARGETED) throw StepException("There is no element $it on this screen.")
+            if (target == null && action.name in TARGETED) {
+                // Browsers sometimes leave parts of a page out of the list, and a model then tends to guess their numbers.
+                if (seen.jpeg != null && action.name in PRESSES && action.name != "type") {
+                    hint = if (service.isBrowser(seen.content.app)) "$ONLY_IN_PICTURE $LOAD_AGAIN" else ONLY_IN_PICTURE
+                }
+                throw StepException("There is no element $it on this screen.")
+            }
         }
         val url = action.webAddress()
         if (action.name == "open_url" && url == null) return "Give a full web address, such as https://example.com."
@@ -576,10 +639,11 @@ class Agent(
         } else {
             null
         }
+        breakOffIfOver()
         actedAt = SystemClock.uptimeMillis()
         return when (action.name) {
             "open_app" -> service.openApp(action.text("name")) ?: "Opened."
-            "open_url" -> service.openUrl(url.orEmpty()) ?: ("Opened." + openedBefore(url.orEmpty()))
+            "open_url" -> service.openUrl(url.orEmpty()) ?: "Opened.".also { countOpening(url.orEmpty()) }
             "tap" -> press(findSpot(action, target, seen, approval), action, holdMs = 60)
             "long_press" -> press(findSpot(action, target, seen, approval), action, holdMs = 800)
             "type" -> type(action, target, seen, approval)
@@ -610,11 +674,13 @@ class Agent(
     }
 
     /** A model that can't find something may otherwise come back to the same page for ever, each time by another way. */
-    private fun openedBefore(url: String): String {
-        val times = (opened[url] ?: 0) + 1
-        opened[url] = times
-        return if (times < REOPENED) "" else " You have now opened this address $times times. If you are still looking for the same thing, " +
-            "and the task isn't to wait for it, then it isn't there. Say so with \"fail\", and what you did find."
+    private fun countOpening(url: String) {
+        opened.values.removeIf { stepsTaken - it.last() >= LATELY }
+        val lately = opened[url].orEmpty().filter { stepsTaken - it < LATELY } + stepsTaken
+        opened[url] = lately
+        if (lately.size >= REOPENED) hint += " You have now opened this address ${lately.size} times within a few steps. If you are still " +
+            "looking for the same thing, and the task isn't to wait for it, then it isn't there. Look elsewhere, or say so with \"fail\", " +
+            "and what you did find."
     }
 
     /** Steps that would press something they aren't meant to. */
@@ -736,9 +802,9 @@ class Agent(
         // What the app knows comes first. The model may have been fooled, and then its reasons are wrong too.
         val reason = if (thought.isEmpty()) "" else "The model’s reason: $thought"
         val detail = listOf(facts, reason).filter { it.isNotEmpty() }.joinToString("\n\n")
-        val accepted = overlay.ask("$description?", detail, yes = "Allow", no = "Don’t allow").accepted
+        val accepted = ask("$description?", detail, yes = "Allow", no = "Don’t allow").accepted
         if (accepted) sleep(300)
-        if (service.isLocked()) throw InterruptedException()
+        breakOffIfOver()
         return accepted
     }
 
@@ -759,7 +825,7 @@ class Agent(
     }
 
     private fun handOff(reason: String): String {
-        overlay.ask("Your turn", "$reason\nTap Continue when you’ve done it. $DRAG_HINT", yes = "Continue")
+        ask("Your turn", "$reason\nTap Continue when you’ve done it. $DRAG_HINT", yes = "Continue")
         return "The owner was asked to do this step, and gave control back. Check on the screen whether it is done."
     }
 
@@ -807,7 +873,7 @@ class Agent(
      * now must be what the model chose, and must need no approval that the owner didn't give.
      */
     private fun checkStillFine(x: Int, y: Int, element: UiElement?, now: ScreenContent, seen: Observation, approval: Approval?) {
-        if (service.isLocked()) throw InterruptedException()
+        breakOffIfOver()
         if (now.isCovered(x, y, element, seen.content)) throw StepException(CHANGED)
         val unapproved = now.hits(x, y, element ?: now.at(x, y)).filter(::mustAskAbout)
             .any { approval?.covers(it) != true }
@@ -856,8 +922,8 @@ class Agent(
         }
         // Tapping a search box often opens a new screen with the real field, so fall back to whatever has focus.
         var field = chosen?.node?.takeIf { it.refresh() && it.isEditable } ?: service.focusedField() ?: markedField(seen)
-            ?: return "No text field is active. Tap the field first, then type."
-        if (service.isLocked()) throw InterruptedException()
+            ?: return typeBlindly(action, text, append, seen)
+        breakOffIfOver()
         if (service.isOwnersScreen()) return handOff(OWNERS_PROMPT)
         // Something else may have opened and taken the focus while the model was thinking.
         val known = seen.content.windows
@@ -886,12 +952,12 @@ class Agent(
         }
         val typed = service.textIn(field)
         ownTexts += typed
-        if (!action.submits()) return "Typed."
+        if (!action.submits()) return "Typed.".also { if (typed == old && whole != old) hint = NOT_SEEN }
 
         if (config.confirmRisky && !textApproved && service.enterMaySend(field)) {
             if (!approve("Send this", "“${typed.ifEmpty { whole }}”", action.thought)) return "Typed, but not sent. $REFUSED"
         }
-        if (service.isLocked()) throw InterruptedException()
+        breakOffIfOver()
         if (service.isOwnersScreen()) return handOff(OWNERS_PROMPT)
         if (!field.refresh() || service.textIn(field) != typed) return "Typed, but not submitted. $CHANGED"
         if (!service.submit(field)) return "Typed, but this field has no enter key. Tap the button for it instead."
@@ -899,6 +965,36 @@ class Agent(
         // Many web pages take no notice of the enter key. A search or an address stays in its field also when it worked.
         val ignored = service.enterMaySend(field) && field.refresh() && service.textIn(field) == typed
         return if (ignored) "Typed and pressed Enter, but the text is still in the field. If it was meant to be sent, tap the button for it." else "Typed and pressed Enter."
+    }
+
+    /** Many games don't describe their fields, and a browser may not know its page. The keyboard still has a line to the field. */
+    private fun typeBlindly(action: AgentAction, text: String, append: Boolean, seen: Observation): String {
+        val target = service.keyboardTarget() ?: return "No text field is active. Tap the field first, then type."
+        breakOffIfOver()
+        if (service.isOwnersScreen()) return handOff(OWNERS_PROMPT)
+        if (target.packageName != seen.content.app) return CHANGED
+        if (isSecret(target)) return handOff(SECRET_FIELD)
+        val old = service.textAtKeyboard()
+        val whole = (if (append) old else "") + text
+        if (Risk.hasCardNumber(whole)) return handOff(CARD_NUMBER)
+        if (config.confirmRisky) {
+            val site = if (service.isBrowser(target.packageName)) addressBar(seen.content)?.let(Risk::siteName) else null
+            val facts = listOfNotNull(
+                "“$whole”",
+                "It replaces “$old”.".takeIf { !append && old.isNotEmpty() },
+                site?.let { "The page that is open is on $it." },
+                HIDDEN_FIELD,
+            )
+            if (!approve(if (action.submits()) "Type this and press Enter" else "Type this", facts.joinToString("\n\n"), action.thought)) return REFUSED
+            val now = service.keyboardTarget()
+            if (service.isOwnersScreen() || now?.packageName != target.packageName || now?.fieldId != target.fieldId || isSecret(now)) return CHANGED
+        }
+        if (!service.typeAsKeyboard(text, append)) return "This field didn't accept the text."
+        ownTexts += whole
+        hint = UNSEEN
+        if (!action.submits()) return "Typed."
+        breakOffIfOver()
+        return if (service.submitAsKeyboard()) "Typed and pressed Enter." else "Typed, but this field has no enter key. Tap the button for it instead."
     }
 
     /** After a page has loaded, Android may not know what has the focus in it, although the field itself says so. */
@@ -942,7 +1038,7 @@ class Agent(
 
     /** Some fields on Android 11 and 12 take only pasted text. That is up to the owner, because it costs them what they copied. */
     private fun pasteInstead(field: AccessibilityNodeInfo, text: String, append: Boolean): Boolean {
-        val accepted = overlay.ask(
+        val accepted = ask(
             "Paste the text here?",
             "This field doesn’t accept typing from Vector. Pasting works, but it replaces anything you have copied.",
             yes = "Paste",
@@ -988,8 +1084,10 @@ class Agent(
             else -> service.swipe(x(0.18), across, x(0.82), across)
         }
         val wanted = Untrusted.oneLine(action.text("until"))
-        val hint = if (vertical && scrolls >= MANY_SCROLLS) " To find something further on, add \"until\" with a word from it, and the scrolling goes on by itself." else ""
-        return if (vertical && wanted.isNotEmpty()) scrollUntil(wanted, seen, ::move) else if (move()) "Scrolled.$hint" else NOT_SCROLLED
+        if (vertical && wanted.isNotEmpty()) return scrollUntil(wanted, seen, ::move)
+        if (!move()) return NOT_SCROLLED
+        if (vertical && scrolls >= MANY_SCROLLS) hint = "To find something further on, add \"until\" with a word from it, and the scrolling goes on by itself."
+        return "Scrolled."
     }
 
     /** Goes through a long list without asking the model after every half page. If [wanted] is in sight already, it looks for the next one. */
@@ -1002,9 +1100,12 @@ class Agent(
             val began = SystemClock.uptimeMillis()
             if (!move()) return NOT_SCROLLED
             service.waitUntilSettled(began)
-            if (service.isLocked()) throw InterruptedException()
+            breakOffIfOver()
             if (service.ownAppInFront() || service.screenIsHidden() || service.isOwnersScreen()) return "Scrolled, until something else opened."
-            val now = reader.read(seen.screenWidth, seen.screenHeight).elements.map { it.label to it.bounds }
+            val screen = reader.read(seen.screenWidth, seen.screenHeight)
+            // Without this, a page that can't be read would look like one that has come to its end.
+            if (service.isBrowser(screen.app) && isPageMissing(screen, seen.screenHeight)) return "Scrolled $times times. $NO_SEARCH"
+            val now = screen.elements.map { it.label to it.bounds }
             if (now.any { (label, _) -> label.contains(wanted, ignoreCase = true) && label !in known }) return "Scrolled $times times. “$wanted” came up$again."
             // Many lists load more only once their end is in sight.
             still = if (now == before) still + 1 else 0
@@ -1087,18 +1188,12 @@ class Agent(
         /** In a row. Services paid for by advertising now and then answer with nothing but an advert. */
         private const val MAX_BAD_REPLIES = 6
 
-        /** With the client's own tries, about eight minutes. */
-        private const val MAX_FAILURES = 9
-        private const val RETRY_MS = 30_000L
         private const val SLOW_SECONDS = 20L
         private const val MAX_WAIT_S = 300.0
 
-        /** After how many times the same step on the same screen the model is warned, and the owner is asked. */
-        private const val REPEATING = 4
-        private const val STUCK = 10
-
-        /** From which time on the model is told that it is opening an address again. */
+        /** From which time on within so many steps the model is told that it is opening an address again. */
         private const val REOPENED = 3
+        private const val LATELY = 25
 
         /** A clock that ticks doesn't make it a different screen. */
         private val CLOCK = Regex("\\d{1,2}:\\d{2}(:\\d{2})?")
@@ -1110,7 +1205,13 @@ class Agent(
         private const val MAX_SCROLLS = 30
         private const val MANY_SCROLLS = 3
         private const val NOT_SCROLLED = "Android cancelled the scroll."
+        private const val NO_SEARCH = "\"until\" doesn't work here, because the browser doesn't say what is on this page. Scroll without it, and look at the screenshots."
+        private const val ONLY_IN_PICTURE = "If what you mean is in the screenshot but not in the list, leave out \"element\" and give its \"x\" and \"y\"."
+        private const val LOAD_AGAIN = "If parts of this page keep missing from the list, loading the page again usually brings them back, but clears what was typed into it."
+        private const val UNSEEN = "The app doesn't describe this field, so check in the screenshot that the text is in the right place."
+        private const val NOT_SEEN = "Android doesn't see the new text in the field. Check in the screenshot whether it is there."
         private val PRESSES = setOf("tap", "long_press", "type")
+        private val TOGGLES = setOf("button", "switch", "checkbox", "icon")
         private val NOT_PRESSED = setOf("scroll area", "image", ScreenReader.PAGE, ScreenReader.TEXT)
         private val HANDS_ON = PRESSES + "swipe" + "scroll"
         private val TARGETED = PRESSES + "scroll"
@@ -1124,6 +1225,7 @@ class Agent(
         private const val DRAG_HINT = "Drag this card if it’s in the way."
         private const val SECRET_FIELD = "This field is for a password, a code or the like. If that fits what you asked for, fill it in yourself: Vector never does that."
         private const val CARD_NUMBER = "This looks like a card number. If that fits what you asked for, type it yourself: Vector never handles those."
+        private const val HIDDEN_FIELD = "The app doesn’t say which field this goes into, so Vector can’t check it. Look at the screen: the text goes where the cursor is."
         private const val NOT_NAMED = "You didn’t name this site in your task."
         private const val NOT_DESCRIBED = "The app doesn’t say what is there, so Vector can’t check it. If you allow this, " +
             "Vector won’t ask again about such places in this app during this task."
@@ -1136,5 +1238,9 @@ class Agent(
         private const val REFUSED_BEFORE = "The owner has already said no to this on this screen, so they weren't asked again. Do something else, or finish."
         val STOPPED = Outcome(RunLog.State.STOPPED, "You stopped this task.")
         val NEW_SETTINGS = Outcome(RunLog.State.STOPPED, "You changed the settings, so this task stopped. Start it again to use them.")
+        val NO_CARD = Outcome(
+            RunLog.State.FAILED,
+            "Android doesn’t let Vector show its card, and without it you couldn’t stop a task. Switch Vector off and on again in Android’s accessibility settings.",
+        )
     }
 }

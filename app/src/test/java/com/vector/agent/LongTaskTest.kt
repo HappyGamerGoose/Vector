@@ -89,6 +89,17 @@ class LongTaskTest {
         assertTrue(text, text.contains("\n1. Step: Tap “Send”.\n   Result: Tapped. The screen looks the same as before.\n2. Step: Tap “Next”.\n3. "))
     }
 
+    @Test fun adviceIsOnlyForTheNextStep() {
+        val history = History()
+        history.add(Turn("Scroll down", "Scrolled.", facts = "Rows 1 to 20", hint = "To go further, add until."))
+        assertTrue(history.toString(), history.toString().contains("Result: Scrolled. To go further, add until.\n"))
+        history.last?.addNote("The screen looks the same as before.")
+        assertTrue(history.toString(), history.toString().contains("Result: Scrolled. The screen looks the same as before. To go further, add until.\n"))
+        history.add(step(2))
+        assertFalse(history.toString(), history.toString().contains("add until"))
+        assertTrue(history.toString(), history.toString().contains("Facts: \"Rows 1 to 20\""))
+    }
+
     @Test fun aLongRunOfEmptyStepsStaysShort() {
         val history = History()
         (1..5_000).forEach { history.add(bare(if (it % 2 == 0) "Go back" else "Tap “Refresh”")) }
@@ -141,6 +152,13 @@ class LongTaskTest {
         assertTrue(history.toString().contains("\n200. "))
     }
 
+    @Test fun aTaskWaitsForHoursBeforeItAsksForHelp() {
+        val waits = generateSequence(1) { it + 1 }.map(Patience::waitAfter).takeWhile { it != null }.map { it!! }.toList()
+        assertTrue("${waits.sum()}", waits.sum() in 7_200_000L..9_000_000L)
+        assertTrue(waits.take(5).all { it <= 60_000 })
+        assertEquals(waits.sorted(), waits)
+    }
+
     @Test fun recognisesATooLongRequestInMostWordings() {
         listOf(
             "This model's maximum context length is 8192 tokens. However, your messages resulted in 9000 tokens.",
@@ -154,22 +172,65 @@ class LongTaskTest {
 
     @Test fun countsTheSameStepOnTheSameScreen() {
         val loops = LoopCheck<String> { a, b -> a == b }
-        assertEquals(1, loops.count("menu", "tap A"))
-        assertEquals(1, loops.count("page", "back"))
-        assertEquals(2, loops.count("menu", "tap A"))
-        assertEquals(2, loops.count("page", "back"))
-        assertEquals(1, loops.count("menu", "tap B"))
-        assertEquals(3, loops.count("menu", "tap A"))
+        fun count(screen: String, action: String) = loops.count(screen, action).also { assertEquals(it.times, it.inVain) }.times
+        assertEquals(1, count("menu", "tap A"))
+        assertEquals(1, count("page", "back"))
+        assertEquals(2, count("menu", "tap A"))
+        assertEquals(2, count("page", "back"))
+        assertEquals(1, count("menu", "tap B"))
+        assertEquals(3, count("menu", "tap A"))
         loops.clear()
-        assertEquals(1, loops.count("menu", "tap A"))
+        assertEquals(1, count("menu", "tap A"))
+    }
+
+    @Test fun fillingInTheSameFormAgainAndAgainIsNotALoop() {
+        val loops = LoopCheck<String> { a, b -> a == b }
+        (1..200).forEach {
+            val steps = listOf(
+                loops.count("empty form", "type R-$it", brings = true),
+                loops.count("form with a number", "tap Category"),
+                loops.count("list", "tap Travel"),
+                loops.count("form with a category", "type $it.50", brings = true),
+                loops.count("form with all", "tap Save"),
+            )
+            assertTrue("$it", steps.none { count -> count.isStuck || count.isWorthAWarning })
+        }
+    }
+
+    @Test fun comingBackToTheHomeScreenNowAndThenIsNotALoop() {
+        val loops = LoopCheck<String> { a, b -> a == b }
+        (1..60).forEach { round ->
+            val count = loops.count("home screen", "tap Contacts")
+            assertFalse("$round", count.isStuck || count.isWorthAWarning)
+            (1..25).forEach { loops.count("contact $round, part $it", "scroll down") }
+        }
+    }
+
+    @Test fun typingTheSameThingAgainAndAgainIsALoop() {
+        val loops = LoopCheck<String> { a, b -> a == b }
+        val counts = (1..10).map {
+            loops.count("search", "type milk", brings = true)
+            loops.count("nothing found", "back")
+        }
+        assertEquals(4, 1 + counts.indexOfFirst { it.isWorthAWarning })
+        assertEquals(10, 1 + counts.indexOfFirst { it.isStuck })
+    }
+
+    @Test fun searchingForEverWithOtherWordsIsALoopInTheEnd() {
+        val loops = LoopCheck<String> { a, b -> a == b }
+        val ends = generateSequence(1) { it + 1 }.first {
+            loops.count("search", "type word $it", brings = true)
+            loops.count("nothing found", "back").isStuck
+        }
+        assertEquals(100, ends)
     }
 
     @Test fun scrollingThroughALongListOrWatchingForSomethingIsNotALoop() {
         val loops = LoopCheck<String> { a, b -> a == b }
-        (1..500).forEach { assertEquals(1, loops.count("list at $it", "scroll down")) }
+        (1..500).forEach { assertEquals(1, loops.count("list at $it", "scroll down").times) }
         (1..500).forEach {
-            assertEquals(1, loops.count("no tickets yet", "wait", isWait = true))
-            assertEquals(1, loops.count("no tickets yet", "tap Refresh"))
+            assertEquals(1, loops.count("no tickets yet", "wait", isWait = true).times)
+            assertEquals(1, loops.count("no tickets yet", "tap Refresh").times)
         }
     }
 

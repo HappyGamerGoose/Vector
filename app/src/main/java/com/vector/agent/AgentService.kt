@@ -19,6 +19,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.os.SystemClock
+import android.text.InputType
 import android.view.Display
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -118,6 +119,12 @@ class AgentService : AccessibilityService() {
         if (agent === ended) stopTask()
     }
 
+    /**
+     * Android takes the right to show the card away a moment before it says that the service is off, and may not give it
+     * at all to one that was switched off and on in quick succession. Without the card there is no way to stop a task.
+     */
+    fun cardRefused() = stopTask(Agent.NO_CARD)
+
     /** Switches the service off in Android's settings. Only the owner can switch it back on. */
     fun turnOff() {
         stopTask()
@@ -149,10 +156,10 @@ class AgentService : AccessibilityService() {
     /**
      * True when Android won't say what is in the window in front. It does that for its permission requests, and for
      * screens that apps mark as sensitive, so that only the owner can answer them. For a moment it is also true of an
-     * app that is starting up.
+     * app that is starting up. No windows at all, not even the card's, means that Android isn't telling, so nothing is known.
      */
-    fun screenIsHidden(): Boolean = windows.any {
-        it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive && it.root == null
+    fun screenIsHidden(): Boolean = windows.let { all ->
+        all.isEmpty() || all.any { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.isActive && it.root == null }
     }
 
     /** True when an app in sight doesn't allow screenshots. Before Android 14 only the picture itself shows that. */
@@ -240,7 +247,8 @@ class AgentService : AccessibilityService() {
         takeScreenshot(Display.DEFAULT_DISPLAY, { it.run() }, object : TakeScreenshotCallback {
             override fun onSuccess(result: ScreenshotResult) {
                 val bitmap = result.hardwareBuffer.use { buffer ->
-                    Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false)
+                    val shared = Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)
+                    shared?.copy(Bitmap.Config.ARGB_8888, false).also { shared?.recycle() }
                 }
                 future.complete(bitmap ?: ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR)
             }
@@ -371,7 +379,20 @@ class AgentService : AccessibilityService() {
         return typeAsKeyboard(text, append)
     }
 
-    private fun typeAsKeyboard(text: String, append: Boolean): Boolean {
+    /** What the keyboard would type into now, also when the app doesn't describe that field. Always null before Android 13. */
+    fun keyboardTarget(): EditorInfo? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        val method = inputMethod?.takeIf { it.currentInputStarted && it.currentInputConnection != null } ?: return null
+        return method.currentInputEditorInfo?.takeIf { it.inputType != InputType.TYPE_NULL }
+    }
+
+    /** What is in that field around the cursor, as far as its app says. */
+    fun textAtKeyboard(): String {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return ""
+        return inputMethod?.currentInputConnection?.getSurroundingText(MAX_AROUND, MAX_AROUND, 0)?.text?.toString().orEmpty()
+    }
+
+    fun typeAsKeyboard(text: String, append: Boolean): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
         val connection = inputMethod?.currentInputConnection ?: return false
         if (!append) connection.performContextMenuAction(android.R.id.selectAll)
@@ -438,7 +459,10 @@ class AgentService : AccessibilityService() {
     /** Presses the keyboard's search, go or enter key. */
     fun submit(field: AccessibilityNodeInfo): Boolean {
         field.refresh()
-        if (field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)) return true
+        return field.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id) || submitAsKeyboard()
+    }
+
+    fun submitAsKeyboard(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
         val method = inputMethod ?: return false
         val connection = method.currentInputConnection ?: return false
@@ -510,6 +534,7 @@ class AgentService : AccessibilityService() {
     }
 
     companion object {
+        private const val MAX_AROUND = 5_000
         private const val SCREEN_CHANGES = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
             AccessibilityEvent.TYPE_WINDOWS_CHANGED or

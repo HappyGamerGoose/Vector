@@ -67,6 +67,7 @@ class HomeState(
     val task: String = "",
     val summary: String = "",
     val steps: List<RunLog.Entry> = emptyList(),
+    val earlierSteps: Int = 0,
 ) {
     val ready get() = host != null && agreed && hasControl
     val running get() = run == RunLog.State.RUNNING
@@ -232,7 +233,12 @@ private fun SetupStep(
 private fun NumberBadge(number: Int, container: Color) {
     Surface(Modifier.size(40.dp), shape = MaterialTheme.shapes.medium, color = container) {
         Box(contentAlignment = Alignment.Center) {
-            Text(number.toString(), style = MaterialTheme.typography.titleMediumEmphasized)
+            Text(
+                number.toString(),
+                maxLines = 1,
+                softWrap = false,
+                style = if (number < 1_000) MaterialTheme.typography.titleMediumEmphasized else MaterialTheme.typography.labelMediumEmphasized,
+            )
         }
     }
 }
@@ -349,12 +355,12 @@ private fun LazyListScope.run(state: HomeState, showSteps: Boolean, toggleSteps:
             },
         )
     }
-    itemsIndexed(steps, key = { i, _ -> i }) { i, step ->
+    itemsIndexed(steps, key = { i, _ -> state.earlierSteps + i }) { i, step ->
         SegmentedListItem(
             shapes = rowShapes(i + 2, count),
             colors = rowColors(),
             modifier = Modifier.readableWidth().padding(top = ListItemDefaults.SegmentedGap).animateItem(),
-            leadingContent = { NumberBadge(i + 1, MaterialTheme.colorScheme.surfaceContainerHighest) },
+            leadingContent = { NumberBadge(state.earlierSteps + i + 1, MaterialTheme.colorScheme.surfaceContainerHighest) },
             supportingContent = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     if (step.thought.isNotEmpty()) Text(step.thought)
