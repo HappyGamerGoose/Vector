@@ -65,6 +65,9 @@ class Agent(
     private var pressed: UiElement? = null
     private var unmoved: UiElement? = null
 
+    /** The slider that the last step was meant to move. How far it is doesn't count as a change of the screen otherwise. */
+    private var slider: UiElement? = null
+
     /** Apps that take no notice of a touch by an accessibility service, but do of a click, like Android's Files. */
     private val untouchable = HashSet<String>()
     private var stepsTaken = 0
@@ -223,10 +226,13 @@ class Agent(
         }
         val seen = observe() ?: return null
         if (badReplies == 0) {
-            val same = previous?.let { unchanged(it, seen) } == true
-            if (same) history.last?.addNote(if (pressed == null) LOOKS_THE_SAME else "$LOOKS_THE_SAME $MAY_HAVE_WORKED")
+            val slid = slider?.takeIf { previous != null }?.let { newLevelOf(it, seen) }
+            val same = slid == null && previous?.let { unchanged(it, seen) } == true
+            slid?.let { history.last?.addNote(it) }
+            val taken = same && pressed?.let { service.tookPress(it.node, actedAt) } == true
+            if (same) history.last?.addNote(if (pressed == null) LOOKS_THE_SAME else "$LOOKS_THE_SAME ${if (taken) WAS_TAKEN else MAY_HAVE_WORKED}")
             if (!same) pressed?.let { changeOf(it, previous ?: return@let null, seen) }?.let { history.last?.addNote(it) }
-            unmoved = pressed.takeIf { same }
+            unmoved = pressed.takeIf { same && !taken }
         }
         previous = seen
         touchedBlindly = false
@@ -269,6 +275,7 @@ class Agent(
         }
         stepsTaken++
         pressed = null
+        slider = sliderFor(action, seen)
         scrolls = if (action.name == "scroll" && action.text("until").isEmpty()) scrolls + 1 else 0
         overlay.status("Step $stepsTaken: $description", action.thought)
         val step = essenceOf(action, seen) to wordsOn(seen)
@@ -289,6 +296,7 @@ class Agent(
     private fun forgetLastStep() {
         previous = null
         pressed = null
+        slider = null
     }
 
     /** Not for the moment that Android takes to show a new window, or to start this service again. */
@@ -529,9 +537,7 @@ class Agent(
     private fun addressBar(screen: ScreenContent): String? {
         val controls = screen.elements - screen.onPage.toSet()
         if (controls.any { it.kind == ScreenReader.FIELD && it.node.isFocused }) return null
-        return controls.firstNotNullOfOrNull { element ->
-            Risk.typedAddress(element.label.removePrefix("hint: "))?.takeIf { '.' in it || "localhost" in it }
-        }
+        return Risk.shownAddress(controls.map { Risk.Control(it.label, it.codeName, it.kind == ScreenReader.FIELD) })
     }
 
     /** True if a browser doesn't say what is on the page that it shows. Some of its own screens have no page, but do say what is on them. */
@@ -603,6 +609,17 @@ class Agent(
             now.states != pressed.states && now.states.isNotEmpty() -> "\"$name\" is now ${now.states.joinToString(", ")}."
             else -> null
         }
+    }
+
+    private fun sliderFor(action: AgentAction, seen: Observation): UiElement? {
+        val touched = if (action.name == "swipe") startOf(action, seen)?.let { (x, y) -> seen.content.at(x, y) } else targetOf(action, seen)
+        return touched?.takeIf { it.level != null }
+    }
+
+    private fun newLevelOf(slider: UiElement, seen: Observation): String? {
+        val level = seen.content.elements.find { it.node == slider.node }?.level?.takeIf { it != slider.level } ?: return null
+        val name = if (slider.label.isEmpty()) "The slider" else "\"${Prompt.quote(shorten(slider.label))}\""
+        return "$name is now at $level%."
     }
 
     private fun unchanged(before: Observation, now: Observation): Boolean {
@@ -893,7 +910,7 @@ class Agent(
         checkStillFine(x, y, element, now, seen, approval, ::mustAskAbout)
         // Text goes into a field that is being typed in without touching it.
         if (element != null && !(action.name == "type" && element.field?.node?.isFocused == true)) {
-            now.over(element, x, y)?.let { throw StepException("Nothing was touched, because ${nameOf(it)} is on top of that. Close that first, or wait for it to go.") }
+            now.over(element, x, y)?.let { throw StepException("Nothing was touched, because ${nameOf(it)} is on top of that. Close that, wait for it to go, or scroll until it isn't in the way.") }
         }
         return Spot(x, y, element)
     }
@@ -1100,11 +1117,11 @@ class Agent(
         // choose the hour with, is meant only if it is named itself.
         fun isMeant(node: AccessibilityNodeInfo, place: Rect) = length(place) >= length(visible) / 3 ||
             (node == element?.node && length(place) >= shortest && (!vertical || movesSideways(node) != true))
-        val area = generateSequence(element?.node) { it.parent }
+        val list = generateSequence(element?.node) { it.parent }
             .filter { it.isScrollable && (vertical || movesSideways(it) != false) }
             .map { node -> node to Rect().also(node::getBoundsInScreen) }
-            .firstOrNull { (node, place) -> place.intersect(visible) && isMeant(node, place) }?.second
-            ?: visible
+            .firstOrNull { (node, place) -> place.intersect(visible) && isMeant(node, place) }
+        val area = list?.second ?: visible
         val across = if (area === visible && element != null && !vertical) element.bounds.centerY() else area.centerY()
 
         // Stay clear of the edges, where Android's own back and home gestures begin.
@@ -1127,20 +1144,28 @@ class Agent(
             else -> service.swipe(x(0.18), across, x(0.82), across)
         }
         val wanted = Untrusted.oneLine(action.text("until"))
-        if (vertical && wanted.isNotEmpty()) return scrollUntil(wanted, seen, ::move)
+        // Swiping sideways over and over is safe only in something that moves that way. Elsewhere it may turn pages or archive rows.
+        val goesOn = vertical || (list != null && movesSideways(list.first) == true)
+        if (goesOn && wanted.isNotEmpty()) return scrollUntil(wanted, seen, ::move)
         if (!move()) return NOT_SCROLLED
+        if (wanted.isNotEmpty()) return "Scrolled once. $ONLY_IN_ROWS"
         if (vertical && scrolls >= MANY_SCROLLS) hint = "To find something further on, add \"until\" with a word from it, and the scrolling goes on by itself."
         return "Scrolled."
     }
 
     /** Goes through a long list without asking the model after every half page. If [wanted] is in sight already, it looks for the next one. */
     private fun scrollUntil(wanted: String, seen: Observation, move: () -> Boolean): String {
-        val known = seen.content.elements.map { it.label }.filter { it.contains(wanted, ignoreCase = true) }
-        val again = if (known.isEmpty()) "" else " again"
+        seen.content.unlisted.find { it.label.contains(wanted, ignoreCase = true) }?.let {
+            val (x, y) = Prompt.toModel(it.bounds.centerX(), it.bounds.centerY(), seen, config.coords)
+            return "Not scrolled, because “$wanted” is on the screen already, at ($x, $y). The list had no room for it, so use these coordinates."
+        }
+        val lookout = Lookout(wanted, seen.content.elements.map { it.label })
+        val again = if (lookout.isInSight) " again" else ""
         fun placesIn(screen: ScreenContent) = screen.elements.map { it.label to it.bounds }
         var before = emptyList<Pair<String, Rect>>()
         var still = 0
         for (times in 1..MAX_SCROLLS) {
+            val scrolled = if (times == 1) "Scrolled once" else "Scrolled $times times"
             val began = SystemClock.uptimeMillis()
             if (!move()) return NOT_SCROLLED
             service.waitUntilSettled(began)
@@ -1148,12 +1173,12 @@ class Agent(
             if (service.ownAppInFront() || service.screenIsHidden() || service.isOwnersScreen()) return "Scrolled, until something else opened."
             val screen = reader.read(seen.screenWidth, seen.screenHeight)
             // Without this, a page that can't be read would look like one that has come to its end.
-            if (service.isBrowser(screen.app) && isPageMissing(screen, seen.screenHeight)) return "Scrolled $times times. $NO_SEARCH"
+            if (service.isBrowser(screen.app) && isPageMissing(screen, seen.screenHeight)) return "$scrolled. $NO_SEARCH"
             val now = placesIn(screen)
-            if (now.any { (label, _) -> label.contains(wanted, ignoreCase = true) && label !in known }) return "Scrolled $times times. “$wanted” came up$again."
+            if (lookout.comesUp(now.map { (label, _) -> label })) return "$scrolled. “$wanted” came up$again."
             // Many lists load more only once their end is in sight.
             still = if (now == before) still + 1 else 0
-            if (still == 2) return if (now == placesIn(seen.content)) "Scrolled $times times. $NOTHING_MOVED" else "Scrolled to the end. “$wanted” didn't come up$again."
+            if (still == 2) return if (now == placesIn(seen.content)) "$scrolled. $NOTHING_MOVED" else "Scrolled to the end. “$wanted” didn't come up$again."
             before = now
         }
         return "Scrolled $MAX_SCROLLS times, and “$wanted” hasn't come up$again yet. There may be more."
@@ -1252,6 +1277,7 @@ class Agent(
         private const val THUMB = 32
 
         private const val LOOKS_THE_SAME = "The screen looks the same as before."
+        private const val WAS_TAKEN = "But the app did take the press, so it has most likely worked without a sign. Don't press it again to make sure: it would count twice."
         private const val MAY_HAVE_WORKED = "The press may still have worked: some buttons give no sign. Don't repeat it if twice could be wrong, as with adding or sending."
 
         /** Into how many places the width of the screen is divided, for telling whether a step goes to the same one again. */
@@ -1263,6 +1289,7 @@ class Agent(
         private const val BUTTON_REACH_DP = 16
         private const val MAX_SCROLLS = 30
         private const val MANY_SCROLLS = 3
+        private const val ONLY_IN_ROWS = "Sideways, \"until\" works only with the \"element\" number of a scroll area that can scroll that way."
         private const val NOT_SCROLLED = "Android cancelled the scroll."
         private const val NOTHING_MOVED = "Nothing in the list of elements has moved. This is the end, or the app doesn't say what is in this part. Look at the screenshot, and if there is more, scroll without \"until\"."
         private const val NO_SEARCH = "\"until\" doesn't work here, because the browser doesn't say what is on this page. Scroll without it, and look at the screenshots."

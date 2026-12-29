@@ -241,4 +241,32 @@ class ProtectionTest {
         assertFalse(Risk.looksRisky("Currency: EUR", isButton = true))
         assertFalse(Risk.looksRisky("Hotel Miramar, 4.5 stars, breakfast included, €120 a night", isButton = true))
     }
+
+    @Test
+    fun `very long texts and addresses don't break the check of a site`() {
+        val numbers = "Add these up: " + "3.5".repeat(20_000)
+        assertTrue(Risk.isUnexpectedSite("https://evil.test/", numbers))
+        assertFalse(Risk.isUnexpectedSite("https://shop.example.com/", "$numbers on shop.example.com"))
+        assertTrue(Risk.isUnexpectedSite("https://example.com/?u=%" + "25".repeat(20_000) + "2F", "Look at example.com"))
+        assertEquals("…" + "€".repeat(26), Risk.siteName("https://" + "€".repeat(20_000) + "/"))
+    }
+
+    @Test
+    fun `only the address bar says which site is open`() {
+        fun control(label: String, codeName: String = "", isField: Boolean = false) = Risk.Control(label, codeName, isField)
+        val bar = control("evil.test/login", "url bar", isField = true)
+        assertEquals("https://evil.test/login", Risk.shownAddress(listOf(control("paypal.com", "title bar"), bar)))
+        assertEquals("https://evil.test/login", Risk.shownAddress(listOf(control("paypal.com"), control("evil.test/login", "", isField = true))))
+        assertEquals("https://evil.test/login", Risk.shownAddress(listOf(control("paypal.com"), control("evil.test/login", "mozac browser toolbar url view"))))
+        assertNull(Risk.shownAddress(listOf(control("hint: Search or type URL", "search box text", isField = true), control("Cricbuzz.com", "tile view title"))))
+        assertNull(Risk.shownAddress(listOf(control("paypal.com"), control("evil.test")))) // Either could be the title.
+        assertEquals("https://example.com", Risk.shownAddress(listOf(control("Menu"), control("example.com"))))
+        assertNull(Risk.shownAddress(emptyList()))
+    }
+
+    @Test
+    fun `emptying a text field needs no question`() {
+        for (label in listOf("Clear input", "clear text", "Clear search", "Clear the search box")) assertTrue(label, Risk.emptiesField(label))
+        for (label in listOf("", "Clear", "Clear all", "Clear search history", "Clear text messages", "Delete text", "Clear data")) assertFalse(label, Risk.emptiesField(label))
+    }
 }

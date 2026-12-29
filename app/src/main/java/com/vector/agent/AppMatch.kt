@@ -23,5 +23,11 @@ object AppMatch {
         return label.none(Char::isLowerCase) || words.indices.any { first -> words.drop(first).runningReduce(String::plus).any { it == label } }
     }
 
+    /** Whether [text] is in [field], which may have put it in a form of its own, as with phone numbers. */
+    fun holds(field: CharSequence?, text: String): Boolean {
+        val wanted = simplify(text)
+        return if (wanted.isNotEmpty()) wanted in simplify(field) else text.trim() in field?.toString().orEmpty()
+    }
+
     fun simplify(text: CharSequence?): String = text?.filter { it.isLetterOrDigit() }?.toString().orEmpty().lowercase()
 }

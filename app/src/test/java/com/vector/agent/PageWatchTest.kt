@@ -34,4 +34,17 @@ class PageWatchTest {
         assertFalse("and back", watch.isOutdated(inbox, "a.test/inbox?sort=new", "four"))
         assertFalse("a tab without a page", watch.isOutdated(emptyList(), "b.test", "five"))
     }
+
+    @Test
+    fun `scrolling finds the next one, also if it has the same name`() {
+        val next = Lookout("umbrella", listOf("Coat", "Umbrella", "Hat"))
+        assertTrue(next.isInSight)
+        assertFalse(next.comesUp(listOf("Umbrella", "Hat", "Scarf")))
+        assertFalse(next.comesUp(listOf("Scarf", "Gloves")))
+        assertTrue(next.comesUp(listOf("Gloves", "Umbrella")))
+        assertTrue(Lookout("umbrella", listOf("Umbrella")).comesUp(listOf("Umbrella", "Umbrella stand")))
+        val first = Lookout("umbrella", listOf("Coat"))
+        assertFalse(first.isInSight)
+        assertTrue(first.comesUp(listOf("Small umbrella, red")))
+    }
 }

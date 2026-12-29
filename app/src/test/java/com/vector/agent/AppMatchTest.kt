@@ -1,6 +1,8 @@
 package com.vector.agent
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppMatchTest {
@@ -38,5 +40,15 @@ class AppMatchTest {
         assertEquals(emptyList<String>(), AppMatch.find("Netflix", labels))
         assertEquals(emptyList<String>(), AppMatch.find("lo", labels))
         assertEquals(emptyList<String>(), AppMatch.find(" - ", labels))
+    }
+
+    @Test
+    fun `knows whether a field has taken the text`() {
+        assertTrue(AppMatch.holds("+49 (151) 234-56", "+4915123456"))
+        assertFalse(AppMatch.holds("", "hello"))
+        assertFalse(AppMatch.holds(null, "hello"))
+        assertTrue(AppMatch.holds("old", ""))
+        assertFalse(AppMatch.holds("old text", "🎉!!"))
+        assertTrue(AppMatch.holds("🎉!!", " 🎉!!"))
     }
 }

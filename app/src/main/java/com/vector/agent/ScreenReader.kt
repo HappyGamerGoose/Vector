@@ -68,7 +68,8 @@ class UiElement(
     private fun isRisky() = kind != ScreenReader.FIELD && (Risk.looksRisky(label, isButton) || isRiskyInCode() || Risk.asksRisky(question))
 
     /** True if only the app's code says that this is risky, as with an icon, or a button in a language that isn't known here. */
-    fun isRiskyInCode(): Boolean = isPressed && !Risk.looksRisky(label, isButton) && Risk.isRiskyCodeName(codeName, label.isNotEmpty())
+    fun isRiskyInCode(): Boolean = isPressed && !Risk.looksRisky(label, isButton) && !Risk.emptiesField(label) &&
+        Risk.isRiskyCodeName(codeName, label.isNotEmpty())
 
     /** What the owner is asked about: this, or the button that it is part of. */
     val risk: UiElement get() = partOf?.takeIf { it.looksRisky() && it.name.isNotEmpty() }?.risk ?: this
@@ -131,16 +132,17 @@ class ScreenContent(
     /** The part of [elements] that the model is told about. */
     val listed: List<UiElement> = distinct.take(MAX_LISTED)
 
-    /** How many more it could have been told about. */
-    val unlisted: Int = distinct.size - listed.size
+    /** What there was no room for. */
+    val unlisted: List<UiElement> = distinct.drop(MAX_LISTED)
 
     fun find(id: Int): UiElement? = listed.find { it.id == id }
 
-    /** The smallest element under a point, used to name what a coordinate tap will hit. Windows on top come first. */
+    /** The smallest element under a point, used to name what a coordinate tap will hit. Whatever is on top comes first. */
     fun at(x: Int, y: Int): UiElement? {
         val here = elements.filter { it.bounds.contains(x, y) }
         val top = here.maxOfOrNull(::layerOf)
-        return here.filter { layerOf(it) == top }.minByOrNull { it.bounds.width().toLong() * it.bounds.height() }
+        val inSight = here.filter { layerOf(it) == top }.sortedBy { it.bounds.width().toLong() * it.bounds.height() }
+        return inSight.find { element -> inSight.none { it.covers(element) } } ?: inSight.firstOrNull()
     }
 
     /**
@@ -160,7 +162,7 @@ class ScreenContent(
             it !== target && (it.isPressed || it.kind == ScreenReader.FIELD) && layerOf(it) >= layer && Rect.intersects(it.bounds, place)
         }
         val around = if (near.isEmpty()) emptySet() else ancestors(target.node).toSet()
-        val others = near.filter { it.node !in around }
+        val others = near.filter { it.node !in around && !target.covers(it) }
         val above = windows.filter { it.layer > layer }.map { it.bounds }
         fun List<UiElement>.reachingOut(by: Int) = map { Rect(it.bounds).apply { inset(-by, -by) } }
 
@@ -186,19 +188,19 @@ class ScreenContent(
 
     /**
      * Everything that a touch at a point might press if it is meant for [target]. Which of two overlapping things is on
-     * top can't always be told. What [target] is part of doesn't get the touch, and nor does anything in a window below.
+     * top can't always be told. What [target] is part of doesn't get the touch, and nor does anything that is surely below it.
      */
     fun hits(x: Int, y: Int, target: UiElement?): List<UiElement> {
         val here = elements.filter { it.bounds.contains(x, y) }
         if (target == null) return here
         val around = ancestors(target.node).toSet()
         val layer = layerOf(target)
-        return here.filter { it !== target && it.node !in around && layerOf(it) >= layer } + target
+        return here.filter { it !== target && it.node !in around && layerOf(it) >= layer && !(target.isPressed && target.covers(it)) } + target
     }
 
     /**
      * The text on the same line as [target], or just above it. In a list where every row has a "Delete", it says what
-     * would be deleted. Empty if there is none.
+     * would be deleted. A row that can be pressed as a whole has that text in its own label. Empty if there is none.
      */
     fun beside(target: UiElement): String {
         val place = target.bounds
@@ -210,15 +212,24 @@ class ScreenContent(
         val near = elements.filter {
             it !== target && saysSomething(it) && it.label != target.label && it.kind !in NOT_BESIDE &&
                 it.bounds.height() < place.height() * MAX_LINES && (isOnLine(it) || isAbove(it)) && layerOf(it) == layerOf(target) &&
-                it.node !in inside && target.node !in ancestors(it.node) // Last, because it takes the longest.
+                (it.isPressed || it.node !in inside) && target.node !in ancestors(it.node) // Last, because it takes the longest.
         }
         val nearest = near.maxByOrNull { it.bounds.bottom }?.bounds?.centerY() ?: return ""
         val found = near.filter(::isOnLine).ifEmpty { near.filter { nearest in it.bounds.top..it.bounds.bottom } } // The whole line, with the amount in it.
         return found.map { it.label }.distinct().joinToString(" ").let { if (it.length > MAX_BESIDE) it.take(MAX_BESIDE) + "…" else it }
     }
 
-    /** What lies over [target] at a point, such as a notification that popped up. It would get the touch instead. */
+    /**
+     * What lies over [target] at a point, such as a notification that popped up, or a bar. It would get the touch instead.
+     * Over a text there is often something nameless that takes the touches for it, and then that is as it should be.
+     */
     fun over(target: UiElement, x: Int, y: Int): UiElement? = at(x, y)?.takeIf { layerOf(it) > layerOf(target) }
+        ?: elements.find { it.bounds.contains(x, y) && it.label.isNotEmpty() && it.label != target.label && it.covers(target) }
+            ?.takeIf { target.isPressed || target.kind == ScreenReader.FIELD }
+
+    /** True if this is known to get the touches where [other] is, too, because the app draws it on top. */
+    private fun UiElement.covers(other: UiElement): Boolean =
+        this !== other && node.isClickable && node.windowId == other.node.windowId && Rect.intersects(bounds, other.bounds) && isOnTop(node, other.node)
 
     private fun layerOf(element: UiElement): Int = windows.find { it.id == element.node.windowId }?.layer ?: 0
 
@@ -289,6 +300,13 @@ private val DIRECTIONS = mapOf(
 )
 
 fun ancestors(node: AccessibilityNodeInfo): Sequence<AccessibilityNodeInfo> = generateSequence(node.parent) { it.parent }
+
+/** Whether [one] is drawn over [other]. False too if one is in the other, or if the app doesn't tell, as with web pages. */
+private fun isOnTop(one: AccessibilityNodeInfo, other: AccessibilityNodeInfo): Boolean {
+    fun fromOutside(node: AccessibilityNodeInfo) = (sequenceOf(node) + ancestors(node)).toList().asReversed()
+    val (a, b) = fromOutside(one).zip(fromOutside(other)).find { (a, b) -> a != b } ?: return false
+    return b.drawingOrder > 0 && a.drawingOrder > b.drawingOrder
+}
 
 /** What a text field is for, by everything that says so except the text in it. */
 fun fieldName(field: AccessibilityNodeInfo): String = Untrusted.oneLine(

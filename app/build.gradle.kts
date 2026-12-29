@@ -22,8 +22,8 @@ android {
         applicationId = "com.vector.agent"
         minSdk = 30 // AccessibilityService.takeScreenshot needs Android 11
         targetSdk = 36
-        versionCode = 14
-        versionName = "1.8"
+        versionCode = 15
+        versionName = "1.9"
     }
 
     signingConfigs {

@@ -190,6 +190,11 @@ object Risk {
         "permission", "voice", "video",
     )
 
+    /** For the cross in a text field, which Chrome's own code calls "delete button". */
+    fun emptiesField(label: String): Boolean = EMPTIES_FIELD.matches(label.trim())
+
+    private val EMPTIES_FIELD = Regex("(clear|erase) (the )?(input|text|query|search|search (text|field|box|query)|text field|field)", RegexOption.IGNORE_CASE)
+
     /** @param hasLabel whether it says what it is on the screen as well. */
     fun isRiskyCodeName(name: String, hasLabel: Boolean): Boolean =
         isSecurityCodeName(name) || isAbout(name, if (hasLabel) RISKY_CODE else RISKY_CODE + CONFIRMING)
@@ -258,10 +263,10 @@ object Risk {
     /** Google then opens the first result, and DuckDuckGo what follows a "!" or "\\", instead of showing a list. */
     private val LUCKY = Regex("(^|&)btnI|(^|&)q=(.*([+ ]|%20))?(!|%21|\\\\|%5C)", RegexOption.IGNORE_CASE)
 
-    private val ANOTHER_ADDRESS = Regex("(/|%(25)*2F){2}|https?(:|%(25)*3A)|=www\\.", RegexOption.IGNORE_CASE)
+    private val ANOTHER_ADDRESS = Regex("(/|%(25){0,50}2F){2}|https?(:|%(25){0,50}3A)|%(25){50}|=www\\.", RegexOption.IGNORE_CASE)
 
     /** Not the parts of an email address, and not file names such as notes.zip, although those endings exist for sites too. */
-    private val NAMED_SITE = Regex("(?<![@\\w.-])[a-z0-9-]+(\\.[a-z0-9-]+)*\\.(?!(zip|mov|md|py|sh|pl|rs|ps)\\b)[a-z0-9-]+(?![\\w.-]*@)")
+    private val NAMED_SITE = Regex("(?<![@\\w.-])[a-z0-9-]+(\\.[a-z0-9-]+){0,9}\\.(?!(zip|mov|md|py|sh|pl|rs|ps)\\b)[a-z0-9-]+(?![\\w.-]*@)")
 
     /**
      * True for a site that isn't in what the owner said. Something on screen could trick the model into opening an address
@@ -336,7 +341,7 @@ object Risk {
     fun siteName(url: String): String {
         val name = parse(url)?.host ?: url.substringAfter("://").takeWhile { it !in "/\\?#" }
         val host = try {
-            IDN.toASCII(name) // Foreign letters can look just like the ones in a well-known name.
+            if (name.length > LONGEST_HOST) name else IDN.toASCII(name) // Foreign letters can look just like the ones in a well-known name.
         } catch (_: IllegalArgumentException) {
             name
         }
@@ -347,6 +352,7 @@ object Risk {
     }
 
     private const val LONGEST_SITE = 26
+    private const val LONGEST_HOST = 253 // No site has a longer name, and some versions of Java can't convert one.
     private val SCHEME = Regex("^(([a-z][a-z0-9+.-]*)://|(javascript|data|file|intent|content|about|view-source|blob):)", RegexOption.IGNORE_CASE)
 
     /** Browsers don't mind how many slashes follow, or none. */
@@ -364,6 +370,24 @@ object Risk {
         if (scheme.isEmpty() && (host.isEmpty() || host.any(Char::isWhitespace))) return null
         val isAddress = scheme.isNotEmpty() || host.any { it in ".:%@\\" } || rest.startsWith("$host/")
         return if (!isAddress) null else if (scheme.isEmpty()) "https://$rest" else typed
+    }
+
+    /** Something around a page in a browser. [codeName] is what the browser's own code calls it. */
+    class Control(val label: String, val codeName: String, val isField: Boolean)
+
+    /**
+     * The address of the page that a browser shows, or null if that isn't clear. The title of a page, which can stand right
+     * next to it, may be made to look like the address of another site, and so may a shortcut or the name of a tab.
+     */
+    fun shownAddress(controls: List<Control>): String? {
+        fun addressIn(it: Control) = typedAddress(it.label.removePrefix("hint: "))?.takeIf { '.' in it || "localhost" in it }
+        val bars = controls.filter { isAddressBar(it.codeName) }.ifEmpty { controls.filter { it.isField } }
+        return if (bars.isNotEmpty()) bars.firstNotNullOfOrNull(::addressIn) else controls.mapNotNull(::addressIn).distinct().singleOrNull()
+    }
+
+    private fun isAddressBar(codeName: String): Boolean {
+        val words = codeName.split(' ')
+        return "url" in words || "omnibar" in words || words.any { it.startsWith("address") } || ("location" in words && "bar" in words)
     }
 
     // --- Typing ---

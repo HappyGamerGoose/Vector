@@ -39,6 +39,11 @@ class AgentService : AccessibilityService() {
         private set
 
     @Volatile private var lastChangeAt = 0L
+
+    private class Click(val node: AccessibilityNodeInfo?, val at: Long)
+
+    /** The last thing that an app said was pressed. */
+    @Volatile private var lastClick: Click? = null
     private var cardWindow = -1
     private var agent: Agent? = null
 
@@ -60,7 +65,20 @@ class AgentService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
+        if (event.eventType in CLICKS) {
+            if (event.packageName != packageName) lastClick = Click(event.source, event.eventTime)
+            return // Nothing on the screen has changed yet.
+        }
         if (event.packageName != packageName && !isAboutCard(event)) lastChangeAt = SystemClock.uptimeMillis()
+    }
+
+    /**
+     * True if the app itself says that [target], or the thing it is in, was pressed after [since]. Not every app or page
+     * says so, which means that false proves nothing.
+     */
+    fun tookPress(target: AccessibilityNodeInfo, since: Long): Boolean {
+        val clicked = lastClick?.takeIf { it.at >= since }?.node ?: return false
+        return clicked == target || clicked in ancestors(target) || target in ancestors(clicked)
     }
 
     /**
@@ -141,7 +159,7 @@ class AgentService : AccessibilityService() {
     private fun watchScreen(on: Boolean) {
         val info = serviceInfo ?: return
         val readWindows = AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
-        info.eventTypes = if (on) SCREEN_CHANGES else 0
+        info.eventTypes = if (on) CLICKS.fold(SCREEN_CHANGES, Int::or) else 0
         info.flags = if (on) info.flags or readWindows else info.flags and readWindows.inv()
         serviceInfo = info
         // Android also keeps a copy of the screen's contents in this app's memory, which takes events of its own.
@@ -289,13 +307,14 @@ class AgentService : AccessibilityService() {
 
     fun swipe(x1: Int, y1: Int, x2: Int, y2: Int): Boolean = gesture(move(x1, y1, x2, y2, durationMs = 450))
 
-    /** Where a swipe can start without Android taking it for its own gesture for "back" or "home". */
+    /** Where a swipe can start without Android taking it for its own gesture for "back" or "home", or for opening the notifications. */
     fun awayFromEdges(x: Int, y: Int): Pair<Int, Int> {
         val display = getSystemService(WindowManager::class.java).maximumWindowMetrics
         val edges = display.windowInsets.getInsets(WindowInsets.Type.systemGestures())
         val width = display.bounds.width()
         val height = display.bounds.height()
-        return x.coerceIn(edges.left + 1, maxOf(edges.left + 1, width - edges.right - 2)) to minOf(y, height - edges.bottom - 2)
+        return x.coerceIn(edges.left + 1, maxOf(edges.left + 1, width - edges.right - 2)) to
+            y.coerceIn(edges.top + 1, maxOf(edges.top + 1, height - edges.bottom - 2))
     }
 
     /** Apps let go of their contents only after a moment's hold, and look for where to drop them only once the finger rests. */
@@ -378,11 +397,16 @@ class AgentService : AccessibilityService() {
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, whole)
         }
-        val accepted = field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (!field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return typeAsKeyboard(text, append)
         Thread.sleep(250)
         // Some web and game-engine fields accept the action and ignore it, so check before trusting it.
-        if (accepted && (append || (field.refresh() && AppMatch.simplify(field.text).contains(AppMatch.simplify(text))))) return true
-        return typeAsKeyboard(text, append)
+        if (!append) return (field.refresh() && AppMatch.holds(field.text, text)) || typeAsKeyboard(text, append = false)
+        val old = whole.dropLast(text.length)
+        fun isUnchanged() = text.isNotBlank() && field.refresh() && textIn(field) == old
+        if (!isUnchanged()) return true
+        Thread.sleep(750)
+        // Replaces all of it, so that nothing is there twice if the field was only slow.
+        return !isUnchanged() || typeAsKeyboard(whole, append = false)
     }
 
     /** What the keyboard would type into now, also when the app doesn't describe that field. Always null before Android 13. */
@@ -563,6 +587,7 @@ class AgentService : AccessibilityService() {
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or
             AccessibilityEvent.TYPE_WINDOWS_CHANGED or
             AccessibilityEvent.TYPE_VIEW_SCROLLED
+        private val CLICKS = setOf(AccessibilityEvent.TYPE_VIEW_CLICKED, AccessibilityEvent.TYPE_VIEW_LONG_CLICKED)
 
         /** Set while the user has the service turned on in Accessibility settings. */
         @Volatile var instance: AgentService? = null

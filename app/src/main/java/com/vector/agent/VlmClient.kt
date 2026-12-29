@@ -3,7 +3,9 @@ package com.vector.agent
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.SocketTimeoutException
@@ -42,7 +44,7 @@ object Patience {
 }
 
 /** Sends one prompt and one image to an OpenAI-compatible or Anthropic endpoint and returns the text reply. */
-class VlmClient(private val config: Config) {
+class VlmClient(private val config: Config, private val answerMs: Long = ANSWER_MINUTES * 60_000L) {
     @Volatile private var active: HttpURLConnection? = null
     @Volatile private var cancelled = false
 
@@ -120,7 +122,7 @@ class VlmClient(private val config: Config) {
             if (cancelled) throw InterruptedException() // cancel() may have come just before it could see this connection.
             connection.requestMethod = "POST"
             connection.connectTimeout = 20_000
-            connection.readTimeout = ANSWER_MINUTES * 60_000
+            connection.readTimeout = answerMs.toInt()
             // Steps are far enough apart for servers to drop an idle connection, and a request on a dropped one fails.
             connection.setRequestProperty("Connection", "close")
             connection.instanceFollowRedirects = false // Never forward the key to another address.
@@ -130,12 +132,14 @@ class VlmClient(private val config: Config) {
             authorize(connection)
             connection.outputStream.use { it.write(body) }
             sent = true
+            val started = System.nanoTime()
 
             val status = connection.responseCode
             val stream = if (status < 400) connection.inputStream else connection.errorStream
-            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val text = stream?.use { readAll(it, until = started + 2 * answerMs * 1_000_000) }.orEmpty()
             if (status in 300..399) {
-                throw ApiException("$host redirected to ${connection.getHeaderField("Location")}. Use that address as the API URL.")
+                val other = connection.getHeaderField("Location")
+                throw ApiException(if (other == null) "$host redirected to another address. Check the API URL." else "$host redirected to $other. Use that address as the API URL.")
             }
             if (status >= 400) throw httpError(status, text, connection.getHeaderField("Retry-After"))
             return when (config.endpoint.format) {
@@ -152,6 +156,18 @@ class VlmClient(private val config: Config) {
         } finally {
             connection.disconnect()
             active = null
+        }
+    }
+
+    /** The read timeout starts over with every byte, and some servers go on sending blank lines while they wait for the model. */
+    private fun readAll(stream: InputStream, until: Long): String {
+        val text = ByteArrayOutputStream()
+        val part = ByteArray(16_384)
+        while (true) {
+            val size = stream.read(part)
+            if (size == -1) return text.toString("UTF-8")
+            if (System.nanoTime() > until) throw ApiException("${config.endpoint.host} didn’t finish its answer within ${2 * ANSWER_MINUTES} minutes.", temporary = true)
+            text.write(part, 0, size)
         }
     }
 

@@ -31,3 +31,16 @@ class PageWatch<P>(private val samePicture: (P?, P?) -> Boolean) {
     /** For looking again at a screen that was checked before. */
     fun isStillOutdated(parts: List<Any>): Boolean = outdated && parts == last?.parts
 }
+
+/** Watches for [wanted] while a list goes by. What is in sight at the start doesn't count, unless it leaves and one like it comes up. */
+class Lookout(private val wanted: String, labels: List<String>) {
+    private var known = thoseIn(labels)
+    val isInSight = known.isNotEmpty()
+
+    fun comesUp(labels: List<String>): Boolean {
+        val here = thoseIn(labels)
+        return (here - known).isNotEmpty().also { known = here }
+    }
+
+    private fun thoseIn(labels: List<String>) = labels.filter { it.contains(wanted, ignoreCase = true) }.toSet()
+}

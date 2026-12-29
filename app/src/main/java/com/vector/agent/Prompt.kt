@@ -38,7 +38,7 @@ object Prompt {
         {"action": "long_press", "element": 12}  or with x and y
         {"action": "type", "element": 5, "text": "hello", "submit": true}  Replaces the field's text. "submit" presses the keyboard's search or enter key; leave it out if you don't want that. "append": true keeps the existing text and puts yours right behind it, so begin with a space or \n if it needs one. This taps the field too, so don't tap it first. Leave out "element" to use the focused field. "element" must be a field: tap anything else first, such as a search button.
         {"action": "scroll", "direction": "down", "element": 7}  "down" shows what is further down. Also up, left, right. Leave out "element" to scroll the whole screen. A scroll area that "can scroll up" but not down is at its end.
-        {"action": "scroll", "direction": "down", "until": "umbrella"}  Goes on scrolling until that word comes up, or comes up again if it is on the screen already. Use this to find something in a long list, page or feed.
+        {"action": "scroll", "direction": "down", "until": "umbrella"}  Goes on scrolling until that word comes up, or comes up again if it is on the screen already. Use this to find something in a long list, page or feed. Sideways, it needs the "element" number of a scroll area that can scroll that way.
         {"action": "swipe", "x1": 100, "y1": 900, "x2": 100, "y2": 300}  "hold": true presses and holds first, to drag something from one place to the other.
         {"action": "back"}, {"action": "home"}, {"action": "recents"}, {"action": "notifications"}, {"action": "quick_settings"}
         {"action": "wait", "seconds": 3}  For something that is still loading. Up to 300, when the task is to watch for something.
@@ -87,7 +87,7 @@ object Prompt {
         if (seen.content.elements.isEmpty()) appendLine("This screen doesn't describe its elements. Work from the screenshot.")
         if (seen.pageIsMissing) appendLine("The browser doesn't say what is on this page. These are only the browser's own buttons, so their numbers don't stand for anything on the page. To press something on the page, give its coordinates in the screenshot. If that doesn't work either, load the page again, for example with the refresh button in the browser's menu.")
         seen.content.listed.forEach { appendLine(describe(it, seen, coords)) }
-        if (seen.content.unlisted > 0) appendLine("${seen.content.unlisted} more elements are on screen but not listed. Use coordinates for those.")
+        if (seen.content.unlisted.isNotEmpty()) appendLine("${seen.content.unlisted.size} more elements are on screen but not listed. Use coordinates for those.")
         if (seen.content.goesOn(seen.screenHeight)) appendLine("The screen doesn't show all of it. There is more further down.")
         if (seen.content.keyboard != null) appendLine("The keyboard is open. \"back\" closes it.")
         appendLine("</screen>")
@@ -126,7 +126,7 @@ object Prompt {
     private val TAG = Regex("<(?!\\s*[^<>\\s@]+@[^<>\\s@]+>)(\\s*[/!?\\p{L}][^<>]*)>?")
     private val CHANGED_TAG = Regex("‹([^‹›]*)›")
 
-    private fun toModel(x: Int, y: Int, seen: Observation, coords: CoordStyle): Pair<Int, Int> = when (coords) {
+    fun toModel(x: Int, y: Int, seen: Observation, coords: CoordStyle): Pair<Int, Int> = when (coords) {
         CoordStyle.PIXELS -> x * seen.imageWidth / seen.screenWidth to y * seen.imageHeight / seen.screenHeight
         CoordStyle.THOUSANDTHS -> x * 1000 / seen.screenWidth to y * 1000 / seen.screenHeight
     }
