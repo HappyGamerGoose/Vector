@@ -47,4 +47,17 @@ class PageWatchTest {
         assertFalse(first.isInSight)
         assertTrue(first.comesUp(listOf("Small umbrella, red")))
     }
+
+    @Test
+    fun `opening a page again says what was pressed there`() {
+        val pressed = PagePresses()
+        pressed.add("a.test/seats", "“C4”")
+        pressed.add("a.test/seats", "“Hold seats”")
+        pressed.add("", "“Elsewhere”")
+        assertTrue("“C4”, “Hold seats”." in pressed.reminder("https://www.a.test/seats/#top"))
+        assertTrue(pressed.reminder("a.test/seats").isNotEmpty())
+        assertTrue(pressed.reminder("https://a.test/seats?day=2").isEmpty())
+        assertTrue(pressed.reminder("https://b.test/seats").isEmpty())
+        assertTrue(pressed.reminder("").isEmpty())
+    }
 }

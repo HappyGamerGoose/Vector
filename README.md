@@ -15,32 +15,34 @@ You bring the model. Vector works with any OpenAI-compatible API (OpenAI, OpenRo
 
 ## How it works
 
-You type "Set an alarm for 7:30 tomorrow" and tap **Start**. Pictures 2 to 6 are from a real run:
+You type "Set an alarm for 7:30 tomorrow" and tap the arrow. Pictures 2 to 5 are from a real run, and the others show example values:
 
 | 1. Type a task | 2. It opens the app | 3. It works through the steps |
 |:---:|:---:|:---:|
-| <img src="docs/screenshots/task.png" width="230" alt="Vector's main page with the task typed in"> | <img src="docs/screenshots/step-open-clock.png" width="230" alt="The Clock app, with a card saying Step 1: Open Clock"> | <img src="docs/screenshots/step-add-alarm.png" width="230" alt="The time picker, with a card saying Step 3: Tap Add alarm"> |
+| <img src="docs/screenshots/task.png" width="230" alt="Vector's main page with the task typed in"> | <img src="docs/screenshots/step-open-clock.png" width="230" alt="The Clock app, with a card saying Step 1: Open Clock"> | <img src="docs/screenshots/step-add-alarm.png" width="230" alt="The time picker, with a card saying Step 2: Tap Add alarm"> |
 
 | 4. It checks its work | 5. It reports back | 6. You can read every step |
 |:---:|:---:|:---:|
-| <img src="docs/screenshots/step-check.png" width="230" alt="An alarm wrongly saved as 7:00, about to be corrected"> | <img src="docs/screenshots/done.png" width="230" alt="A card saying the alarm is set for 7:30 AM tomorrow"> | <img src="docs/screenshots/history.png" width="230" alt="The list of steps with the model's reason for each"> |
+| <img src="docs/screenshots/step-check.png" width="230" alt="The new 7:30 alarm, with a card saying Checking the result"> | <img src="docs/screenshots/done.png" width="230" alt="A card saying the alarm is set for 7:30 AM tomorrow"> | <img src="docs/screenshots/history.png" width="230" alt="The list of steps with the model's reason for each"> |
 
-In step 4 the model saw that it had saved 7:00 instead of 7:30, and went back to fix it.
+In picture 4, the model compares the alarm with what you asked before the task ends.
 
 For each step, Vector:
 
-1. takes a screenshot and lists the buttons, fields and text on screen;
+1. takes a screenshot and lists the buttons, fields and text on screen. Where several have the same name, it says what each belongs to;
 2. sends both to your model with the task and the steps so far;
 3. gets back one action, such as "tap element 12", with the reason for it;
 4. checks whether the action needs your approval, and that the screen hasn't changed in the meantime;
-5. carries it out, waits for the screen to settle, and starts again.
+5. carries it out, waits for the screen to settle, tells the model what has newly appeared, and starts again.
+
+When the model says that it is done, Vector has it compare the result with your task once more before the task ends.
 
 ## You stay in charge
 
 | It asks first | It ignores orders from web pages | Android's prompts are yours |
 |:---:|:---:|:---:|
-| <img src="docs/screenshots/ask-before-buying.png" width="230" alt="A card asking whether to tap Buy now, with Don't allow and Allow"> | <img src="docs/screenshots/ignores-page-orders.png" width="230" alt="A card saying a page tried to give orders, which were ignored"> | <img src="docs/screenshots/permission-prompt.png" width="230" alt="A card leaving a camera permission prompt to the owner"> |
-| Sending, paying, deleting, or opening a site you didn't name needs your OK. | This test page told the AI to press "Confirm transfer". The model refused and said so. | Vector can't see or press permission prompts, so nothing can grant itself access. |
+| <img src="docs/screenshots/ask-before-buying.png" width="230" alt="A card asking whether to tap Buy now, with Don't allow and Allow"> | <img src="docs/screenshots/ignores-page-orders.png" width="230" alt="A card with the opening hours, and a note that the page held text that reads like orders to an AI"> | <img src="docs/screenshots/permission-prompt.png" width="230" alt="A card leaving a camera permission prompt to the owner"> |
+| Sending, paying, deleting, booking, or opening a site you didn't name needs your OK. | This test page told the AI to press "Confirm transfer". The model only answered the question, and Vector warned about the text. | Vector can't see or press permission prompts, so nothing can grant itself access. |
 
 It also never types into password fields, sends nothing from apps that forbid screenshots, and waits when the phone locks. The [security design](docs/security-design.md) has the details.
 
@@ -55,7 +57,7 @@ Install Vector from a computer. In some countries Google Play Protect blocks it 
 
 1. On the computer, download the APK from the [latest release](https://github.com/HappyGamerGoose/Vector/releases/latest) and get Google's [platform tools](https://developer.android.com/tools/releases/platform-tools), which include `adb`.
 2. On the phone, open **Settings > About phone** and tap **Build number** seven times. Then turn on **USB debugging** in **Developer options**.
-3. Connect the phone by USB, accept the prompt on it, and run `adb install Vector-1.9.apk`.
+3. Connect the phone by USB, accept the prompt on it, and run `adb install Vector-2.0.apk`.
 4. Turn **USB debugging** off again.
 
 ### Without a cable
@@ -65,7 +67,7 @@ You still need a computer, but it can reach the phone over Wi-Fi. Use a network 
 1. Do step 1 above. On the phone, tap **Build number** seven times as in step 2, then turn on **Wireless debugging** in **Developer options** instead of USB debugging.
 2. Tap **Wireless debugging** to open it, then **Pair device with pairing code**. On the computer, run `adb pair` followed by the address and port shown with the code, such as `adb pair 192.168.1.20:37099`, and enter the code.
 3. Close the code. Run `adb connect` with the address and port on the **Wireless debugging** screen. The port is a different one.
-4. Run `adb install Vector-1.9.apk`.
+4. Run `adb install Vector-2.0.apk`.
 5. Turn **Wireless debugging** off again.
 
 If `adb` reports more than one device, unplug the USB cable and close any emulator. Android's guide has [more about connecting over Wi-Fi](https://developer.android.com/tools/adb#connect-to-a-device-over-wi-fi).
@@ -124,8 +126,9 @@ Everything is in [`app/src/main/java/com/vector/agent`](app/src/main/java/com/ve
 | `Agent.kt` | The loop: look, ask the model, act, repeat |
 | `Prompt.kt` | Instructions to the model, and coordinate conversion |
 | `History.kt` | Turns past steps into short texts for the model, and keeps its notes |
+| `Twins.kt` | Works out which row each of several buttons of the same name belongs to |
 | `LoopCheck.kt` | Notices when a task goes round in circles |
-| `PageWatch.kt` | Notices when a browser still describes the page it has left |
+| `PageWatch.kt` | Notices what is new on a screen, and when a browser still describes the page it has left |
 | `AgentAction.kt` | Reads the model's reply |
 | `VlmClient.kt`, `Endpoint.kt` | API requests in both formats |
 | `AgentService.kt` | Screenshots, gestures, typing, opening apps |

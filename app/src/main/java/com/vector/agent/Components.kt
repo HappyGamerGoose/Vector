@@ -6,6 +6,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
@@ -23,6 +25,7 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
@@ -38,9 +41,13 @@ import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -90,8 +97,7 @@ fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     )
 }
 
-/** An icon on a tinted shape, for the start of a list item. */
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+/** An icon on a tinted shape, for the start of a list item. Rows have a plain circle, so that other shapes stand out. */
 @Composable
 fun Badge(
     @DrawableRes icon: Int,
@@ -99,12 +105,44 @@ fun Badge(
     size: Dp = 40.dp,
     container: Color = MaterialTheme.colorScheme.secondaryContainer,
     content: Color = MaterialTheme.colorScheme.onSecondaryContainer,
+    shape: Shape = CircleShape,
 ) {
-    Box(
-        modifier.size(size).background(container, MaterialShapes.Cookie9Sided.toShape()),
-        contentAlignment = Alignment.Center,
-    ) {
+    Box(modifier.size(size).background(container, shape), contentAlignment = Alignment.Center) {
         Icon(painterResource(icon), contentDescription = null, Modifier.size(size * 0.55f), tint = content)
+    }
+}
+
+/** [Mark] at the top of a page. Left out where the window is low, as on a phone held sideways, so that the page itself is in view. */
+@Composable
+fun PageMark() {
+    val height = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() }
+    if (height >= 480.dp) Box(Modifier.readableWidth().padding(start = 8.dp, top = 16.dp)) { Mark() }
+}
+
+/** Vector's mark on two of Material's shapes. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun Mark(modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Box(modifier.size(128.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().rotate(12f).background(colors.primaryContainer, MaterialShapes.Cookie12Sided.toShape()))
+        Badge(R.drawable.ic_vector, size = 76.dp, container = colors.primary, content = colors.onPrimary, shape = MaterialShapes.Cookie4Sided.toShape())
+    }
+}
+
+/** What a page is about, in large letters. */
+@Composable
+fun Headline(text: String, detail: String? = null, modifier: Modifier = Modifier) {
+    Column(modifier.readableWidth().padding(horizontal = 8.dp)) {
+        Text(text, Modifier.semantics { heading() }, style = MaterialTheme.typography.displaySmallEmphasized)
+        if (detail != null) {
+            Text(
+                detail,
+                Modifier.padding(top = 12.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyLarge,
+            )
+        }
     }
 }
 

@@ -14,10 +14,10 @@ class RulesTest {
     }
 
     @Test fun flagsRiskyButtons() {
-        listOf("Send", "Pay ₹499", "Delete", "Allow", "While using the app", "Place order").forEach {
+        listOf("Send", "Pay ₹499", "Delete", "Allow", "While using the app", "Place order", "Hold seats").forEach {
             assertTrue(it, Risk.looksRisky(it))
         }
-        listOf("Search", "Don't allow", "Don’t allow", "Cancel", "Payments settings", "Sender", "").forEach {
+        listOf("Search", "Don't allow", "Don’t allow", "Cancel", "Payments settings", "Sender", "Hold to record", "").forEach {
             assertFalse(it, Risk.looksRisky(it))
         }
         assertFalse(Risk.looksRisky("Mum: can you call me and send the photos when you get a chance"))

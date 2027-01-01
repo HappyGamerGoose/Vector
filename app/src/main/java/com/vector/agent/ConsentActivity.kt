@@ -22,8 +22,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 /** Says what screen control does and where the screen is sent, before asking for it. Nothing runs without agreement. */
@@ -62,18 +60,8 @@ private fun ConsentScreen(host: String, onAgree: () -> Unit, onDecline: () -> Un
                 .padding(pagePadding(insets)),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Badge(
-                R.drawable.ic_vector,
-                Modifier.padding(top = 32.dp),
-                size = 96.dp,
-                container = MaterialTheme.colorScheme.primary,
-                content = MaterialTheme.colorScheme.onPrimary,
-            )
-            Text(
-                stringResource(R.string.consent_title),
-                Modifier.readableWidth().padding(horizontal = 8.dp, vertical = 24.dp).semantics { heading() },
-                style = MaterialTheme.typography.headlineLargeEmphasized,
-            )
+            PageMark()
+            Headline(stringResource(R.string.consent_title), modifier = Modifier.padding(vertical = 24.dp))
             Column(Modifier.readableWidth(), verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
                 Point(0, R.drawable.ic_touch_app, stringResource(R.string.consent_why_title), stringResource(R.string.consent_why))
                 Point(1, R.drawable.ic_cloud_upload, stringResource(R.string.consent_sent_title), stringResource(R.string.consent_sent, host))
@@ -101,7 +89,14 @@ private fun Point(index: Int, @DrawableRes icon: Int, title: String, detail: Str
         shapes = rowShapes(index, 4),
         colors = rowColors(),
         modifier = Modifier.fillMaxWidth(),
-        leadingContent = { Badge(icon) },
+        leadingContent = {
+            val colors = MaterialTheme.colorScheme
+            when (index) {
+                0 -> Badge(icon, container = colors.primaryContainer, content = colors.onPrimaryContainer)
+                1 -> Badge(icon, container = colors.tertiaryContainer, content = colors.onTertiaryContainer)
+                else -> Badge(icon)
+            }
+        },
         supportingContent = { Text(detail, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodyLarge) },
         verticalAlignment = Alignment.Top,
         content = { Text(title, style = MaterialTheme.typography.titleMediumEmphasized) },

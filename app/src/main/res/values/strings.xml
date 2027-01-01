@@ -41,16 +41,22 @@
     <string name="consent_decline">Not now</string>
 
     <string name="task_label">What should your phone do?</string>
-    <string name="task_hint">Set an alarm for 7:30 tomorrow</string>
+    <string name="task_hint">Describe a task</string>
+    <string name="ideas">Ideas</string>
+    <string-array name="idea_texts">
+        <item>Set an alarm for 7:30 tomorrow</item>
+        <item>Look up tomorrow’s weather</item>
+        <item>Make the text on my phone larger</item>
+    </string-array>
+    <string name="access">Access</string>
+    <string name="try_again">Use this task again</string>
     <string name="start_task">Start</string>
     <string name="stop_task">Stop</string>
-    <string name="privacy_note">While a task runs, everything on screen is sent to %1$s.</string>
-    <string name="running">Working…</string>
+    <string name="privacy_note">While a task runs, everything on screen is sent to %1$s</string>
+    <string name="running">Working</string>
     <string name="run_done">Done</string>
     <string name="run_failed">Couldn’t finish</string>
     <string name="run_stopped">Stopped</string>
-    <string name="last_task">Last task</string>
-    <string name="current_task">Current task</string>
     <plurals name="show_steps">
         <item quantity="one">Show %1$d step</item>
         <item quantity="other">Show %1$d steps</item>

@@ -16,7 +16,8 @@ object Risk {
         "(proceed|continue|go) to pay(ment)?|make (a )?payment|subscribe|renew|upgrade|top ?up|recharge|donate|transfer|withdraw|" +
         "sell|bid|delete|erase|remove|clear (all|data|storage|history|cache)|discard|deactivate|disable|turn off|" +
         "publish|post|repost|tweet|retweet|reply|confirm|submit|approve|accept|agree|sign up|register|join|" +
-        "share (now|location|my|your|with)|block|unblock|unfriend|unfollow|reset|call|dial|sos|emergency|book|reserve|sign out|log out|" +
+        "share (now|location|my|your|with)|block|unblock|unfriend|unfollow|reset|call|dial|sos|emergency|book|reserve|" +
+        "hold (the |my |your |these )?(seats?|spots?|tables?|tickets?|rooms?)|sign out|log out|" +
         "(?<!fast[ -])forward(?! ?\\d)|invite|wipe|format (the |this )?(\\w+ )?(card|drive|disk|storage)|overwrite|trash|empty (the )?(bin|cart)|" +
         "force stop|(leave|exit) (the |this )?(group|channel|chat|server|call)|" +
         "(complete|finish) (order|booking|payment)|request (money|payment)|free trial|(start|begin) (\\w+ )?trial|" +

@@ -44,3 +44,43 @@ class Lookout(private val wanted: String, labels: List<String>) {
 
     private fun thoseIn(labels: List<String>) = labels.filter { it.contains(wanted, ignoreCase = true) }.toSet()
 }
+
+/**
+ * What a step brought up on a screen that otherwise stayed as it was, such as a total or an error message. In a long list
+ * a model easily overlooks one new line. Empty if most of the screen is new, or so much of it that it is plain to see.
+ */
+internal fun appeared(before: List<String>, now: List<String>): List<String> {
+    val old = before.filter { it.isNotEmpty() }.toSet()
+    val new = now.filter { it.isNotEmpty() && it !in old }.distinct()
+    val stayed = old.count(now.toSet()::contains)
+    return if (new.size > MAX_NEW || stayed * 2 < old.size || stayed < 2) emptyList() else new
+}
+
+private const val MAX_NEW = 4
+
+/**
+ * What was pressed on which web page. A page that is opened again often shows nothing of it, and a model then tends to do
+ * it all once more, which could book or send something twice.
+ */
+internal class PagePresses {
+    private val pages = mutableMapOf<String, MutableList<String>>()
+
+    fun add(page: String, name: String) {
+        if (page.isNotEmpty() && name.isNotEmpty()) pages.getOrPut(plain(page), ::mutableListOf) += name
+    }
+
+    /** What to say when [url] is opened. Empty if nothing was pressed there. */
+    fun reminder(url: String): String {
+        val names = pages[plain(url)] ?: return ""
+        // The advice comes first, because the end is cut off once the step is an old one.
+        return " You have been here before, and what you pressed most likely counted, even if the page shows nothing of it. Don't do it again, or it may " +
+            "happen twice: use \"done\" and say that there was no confirmation. Only if you never pressed the last button, such as Save or Book, " +
+            "what you chose is gone. You pressed: ${names.takeLast(MAX_NAMES).joinToString()}."
+    }
+
+    private fun plain(url: String) = url.trim().substringAfter("://").substringBefore('#').removePrefix("www.").trimEnd('/').lowercase()
+
+    private companion object {
+        const val MAX_NAMES = 12
+    }
+}

@@ -72,8 +72,17 @@ class Agent(
     private val untouchable = HashSet<String>()
     private var stepsTaken = 0
 
+    /** True if the last step was meant to bring up other parts of the screen. */
+    private var movedOn = false
+
+    /** How often the result was checked, and after which step that was last. At 0 there is nothing to check yet. */
+    private var checks = 0
+    private var checkedAt = 0
+
     /** Advice that belongs to the step that is being carried out. */
     private var hint = ""
+
+    private val pagePresses = PagePresses()
     private var badReplies = 0
     private var failures = 0
 
@@ -233,6 +242,8 @@ class Agent(
             if (same) history.last?.addNote(if (pressed == null) LOOKS_THE_SAME else "$LOOKS_THE_SAME ${if (taken) WAS_TAKEN else MAY_HAVE_WORKED}")
             if (!same) pressed?.let { changeOf(it, previous ?: return@let null, seen) }?.let { history.last?.addNote(it) }
             unmoved = pressed.takeIf { same && !taken }
+            if (!same && !movedOn) previous?.let { noteNew(it, seen) }
+            if (previous != null) service.messageAfter(actedAt)?.let(::noteMessage)
         }
         previous = seen
         touchedBlindly = false
@@ -241,7 +252,7 @@ class Agent(
         while (seenCodes.size > MAX_CODES) seenCodes.remove(seenCodes.first())
 
         breakOffIfOver()
-        overlay.status("Step ${stepsTaken + 1}", "Thinking")
+        overlay.status("Step ${stepsTaken + 1}", if (checks > 0 && checkedAt == stepsTaken) "Checking the result" else "Thinking")
         val reply = nextReply(seen) ?: return null
         breakOffIfOver()
 
@@ -254,7 +265,7 @@ class Agent(
         history.takeNotes(action.notes)
 
         when (action.name) {
-            "done" -> return Outcome(RunLog.State.DONE, action.text("message").ifEmpty { "Finished." } + if (sawOrders) "\n\n$CHECK_RESULT" else "")
+            "done" -> if (needsCheck(action)) return null else return Outcome(RunLog.State.DONE, action.text("message").ifEmpty { "Finished." } + if (sawOrders) "\n\n$CHECK_RESULT" else "")
             "fail" -> {
                 val why = action.text("message").ifEmpty { "The model gave up." }
                 return Outcome(RunLog.State.FAILED, if (seenCodes.isNotEmpty() && Risk.isAboutCode(why)) "$why\n\n$NEVER_TELL" else why)
@@ -275,6 +286,7 @@ class Agent(
         }
         stepsTaken++
         pressed = null
+        movedOn = action.name == "scroll" || action.name == "swipe"
         slider = sliderFor(action, seen)
         scrolls = if (action.name == "scroll" && action.text("until").isEmpty()) scrolls + 1 else 0
         overlay.status("Step $stepsTaken: $description", action.thought)
@@ -290,6 +302,32 @@ class Agent(
         if (count.isWorthAWarning) hint += " You have now done this ${count.times} times on this same screen. If it isn't getting you further, try something else."
         record(action, description, place, seen, result)
         return null
+    }
+
+    private fun noteNew(before: Observation, seen: Observation) {
+        if (before.content.app != seen.content.app) return
+        fun labels(screen: Observation) = screen.content.elements.filter { it.kind != ScreenReader.FIELD }.map { it.label.replace(CLOCK, "") }
+        val new = appeared(labels(before), labels(seen)).filter { Untrusted.ordersIn(it) == null }
+        if (new.isNotEmpty()) history.last?.addNote("New on the screen: ${new.joinToString { "\"${Prompt.quote(shorten(it, LABEL_IN_SIGHT))}\"" }}.")
+    }
+
+    private fun noteMessage(message: String) {
+        val text = Untrusted.oneLine(message)
+        seenCodes += Risk.oneTimeCodes(listOf(text))
+        if (Untrusted.ordersIn(text) != null) sawOrders = true else history.last?.addNote("For a moment the app said \"${Prompt.quote(text.take(LABEL_IN_SIGHT))}\".")
+    }
+
+    /**
+     * Models like to call a task done without having looked at what came of the last step. So the first time they say it,
+     * they are asked to compare the two. False if that has been done, and nothing has happened since.
+     */
+    private fun needsCheck(action: AgentAction): Boolean {
+        if (stepsTaken == checkedAt || checks >= MAX_CHECKS) return false
+        checkedAt = stepsTaken
+        checks++
+        history.add(Turn("Say that the task is done: \"${action.text("message")}\"", CHECK_FIRST, facts = action.facts))
+        forgetLastStep()
+        return true
     }
 
     /** For when what the screen looks like next says nothing about whether the last step worked. */
@@ -309,8 +347,17 @@ class Agent(
     }
 
     private fun record(action: AgentAction, description: String, place: String, seen: Observation, result: String) {
-        history.add(turnOf(action, description, place, seen, result, keep = action.name == "ask" || REFUSED in result))
-        RunLog.add(RunLog.Entry(description + place, action.thought, result))
+        val opened = when {
+            action.name == "open_url" && result.startsWith("Opened") -> action.webAddress().orEmpty()
+            action.name == "type" && action.submits() && result.startsWith("Typed") -> action.text("text")
+            else -> ""
+        }
+        history.add(turnOf(action, description, place, seen, result + pagePresses.reminder(opened), keep = action.name == "ask" || REFUSED in result))
+        if (action.name == "tap" && result.startsWith("Tapped") && service.isBrowser(seen.content.app)) {
+            val target = targetOf(action, seen)?.takeIf { it in seen.content.onPage }
+            pagePresses.add(addressBar(seen.content).orEmpty(), target?.let { Prompt.quote(nameOf(it) + place) }?.takeIf { Untrusted.ordersIn(it) == null }.orEmpty())
+        }
+        RunLog.add(RunLog.Entry(description + place, action.thought, result, action.name))
     }
 
     /** What stays of a step for the model, once the screenshot and the list of elements are gone. */
@@ -1003,7 +1050,7 @@ class Agent(
         }
         val typed = service.textIn(field)
         ownTexts += typed
-        if (!action.submits()) return "Typed.".also { if (typed == old && whole != old) hint = NOT_SEEN }
+        if (!action.submits()) return "Typed.${differenceOf(typed, whole, old)}".also { if (typed == old && whole != old) hint = NOT_SEEN }
 
         if (config.confirmRisky && !textApproved && service.enterMaySend(field)) {
             if (!approve("Send this", "“${typed.ifEmpty { whole }}”", action.thought)) return "Typed, but not sent. $REFUSED"
@@ -1016,6 +1063,14 @@ class Agent(
         // Many web pages take no notice of the enter key. A search or an address stays in its field also when it worked.
         val ignored = service.enterMaySend(field) && field.refresh() && service.textIn(field) == typed
         return if (ignored) "Typed and pressed Enter, but the text is still in the field. If it was meant to be sent, tap the button for it." else "Typed and pressed Enter."
+    }
+
+    /** What a field made of the text, if it didn't take it as it was. Many have a limit, and some put in spaces or signs. */
+    private fun differenceOf(typed: String, whole: String, old: String): String {
+        fun String.plain() = filterNot(Char::isWhitespace)
+        if (typed.isEmpty() || typed == old || typed.plain() == whole.plain()) return ""
+        val now = "The field now says \"${Prompt.quote(if (typed.length > LABEL_IN_SIGHT) "…" + typed.takeLast(LABEL_IN_SIGHT) else typed)}\"."
+        return if (whole.startsWith(typed)) " But only part of it fitted. $now" else " $now"
     }
 
     /** Many games don't describe their fields, and a browser may not know its page. The keyboard still has a line to the field. */
@@ -1213,7 +1268,9 @@ class Agent(
     private fun targetOf(action: AgentAction, seen: Observation): UiElement? {
         action.element?.let { return seen.content.find(it) }
         val (x, y) = action.point()?.let { Prompt.toScreen(it, seen, config.coords) } ?: return null
-        return if (seen.content.keyboard?.contains(x, y) == true) null else seen.content.at(x, y)
+        if (seen.content.keyboard?.contains(x, y) == true) return null
+        val reach = (NEAR_DP * service.resources.displayMetrics.density).toInt()
+        return if (action.name in PRESSES) seen.content.near(x, y, reach) else seen.content.at(x, y)
     }
 
     private fun describe(action: AgentAction, seen: Observation): String {
@@ -1257,7 +1314,7 @@ class Agent(
         return abs(x2 - x1) > abs(y2 - y1)
     }
 
-    private fun shorten(text: String) = if (text.length > SHORT_LABEL) text.take(SHORT_LABEL) + "…" else text
+    private fun shorten(text: String, longest: Int = SHORT_LABEL) = if (text.length > longest) text.take(longest) + "…" else text
 
     companion object {
         private val ONE_AT_A_TIME = Semaphore(1)
@@ -1288,6 +1345,14 @@ class Agent(
         private const val MIN_SWIPE_DP = 48
         private const val BUTTON_REACH_DP = 16
         private const val MAX_SCROLLS = 30
+
+        /** How far a press may miss a button. */
+        private const val NEAR_DP = 8
+        private const val MAX_CHECKS = 2
+        private const val CHECK_FIRST = "Noted. This is the last look before it ends, not a sign that something is wrong, so don't do steps again that only lack a " +
+            "confirmation. Compare each part of the task with the results of your steps and with this screen. Only if a part was left out or cut short, " +
+            "or there is an error message, put that right. Else use \"done\" again with the full result for the owner, and say plainly if something " +
+            "isn't as they asked or wasn't confirmed."
         private const val MANY_SCROLLS = 3
         private const val ONLY_IN_ROWS = "Sideways, \"until\" works only with the \"element\" number of a scroll area that can scroll that way."
         private const val NOT_SCROLLED = "Android cancelled the scroll."

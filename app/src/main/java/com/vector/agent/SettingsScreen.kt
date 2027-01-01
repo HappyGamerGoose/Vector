@@ -1,5 +1,6 @@
 package com.vector.agent
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -120,6 +121,7 @@ fun SettingsScreen(model: SettingsModel, onBack: () -> Unit) {
                 Choice(
                     index = 0,
                     count = 2,
+                    icon = R.drawable.ic_code,
                     title = stringResource(R.string.format_label),
                     options = stringArrayResource(R.array.format_choices),
                     selected = model.format?.let { it.ordinal + 1 } ?: 0,
@@ -128,6 +130,7 @@ fun SettingsScreen(model: SettingsModel, onBack: () -> Unit) {
                 Choice(
                     index = 1,
                     count = 2,
+                    icon = R.drawable.ic_grid_on,
                     title = stringResource(R.string.coords_label),
                     help = stringResource(R.string.coords_help),
                     options = stringArrayResource(R.array.coords_choices),
@@ -150,10 +153,11 @@ private fun Rows(content: @Composable () -> Unit) {
 private fun Connection(model: SettingsModel) {
     val address = model.url.text.toString()
     val endpoint = model.endpoint
-    Surface(Modifier.readableWidth(), shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceBright) {
+    Surface(Modifier.readableWidth(), shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceBright) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Field(
                 model.url,
+                icon = R.drawable.ic_language,
                 label = stringResource(R.string.url_label),
                 hint = stringResource(R.string.url_hint),
                 help = when {
@@ -170,6 +174,7 @@ private fun Connection(model: SettingsModel) {
                 modifier = Modifier.fillMaxWidth().keepsTextToItself(model.key),
                 label = { Text(stringResource(R.string.key_label)) },
                 placeholder = { Text(stringResource(R.string.key_hint)) },
+                leadingIcon = { Icon(painterResource(R.drawable.ic_key), contentDescription = null) },
                 keyboardOptions = KeyboardOptions(
                     autoCorrectEnabled = false,
                     keyboardType = KeyboardType.Password,
@@ -180,6 +185,7 @@ private fun Connection(model: SettingsModel) {
             )
             Field(
                 model.name,
+                icon = R.drawable.ic_smart_toy,
                 label = stringResource(R.string.model_label),
                 hint = stringResource(R.string.model_hint),
                 keyboard = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
@@ -192,6 +198,7 @@ private fun Connection(model: SettingsModel) {
 @Composable
 private fun Field(
     state: TextFieldState,
+    @DrawableRes icon: Int,
     label: String,
     hint: String,
     keyboard: KeyboardOptions,
@@ -203,6 +210,7 @@ private fun Field(
         modifier = Modifier.fillMaxWidth(),
         label = { Text(label) },
         placeholder = { Text(hint) },
+        leadingIcon = { Icon(painterResource(icon), contentDescription = null) },
         supportingText = help?.let { { Text(it) } },
         isError = isError,
         keyboardOptions = keyboard,
@@ -273,6 +281,13 @@ private fun AskFirst(model: SettingsModel) {
         checked = model.confirmRisky,
         onCheckedChange = { on -> if (on) model.confirmRisky = true else leaving = true },
         shapes = rowShapes(0, 1),
+        leadingContent = {
+            Badge(
+                R.drawable.ic_verified_user,
+                container = MaterialTheme.colorScheme.tertiaryContainer,
+                content = MaterialTheme.colorScheme.onTertiaryContainer,
+            )
+        },
         trailingContent = { Switch(model.confirmRisky, onCheckedChange = null) },
         supportingContent = { Text(stringResource(R.string.confirm_detail)) },
         colors = rowColors(),
@@ -307,6 +322,7 @@ private fun AskFirst(model: SettingsModel) {
 private fun Choice(
     index: Int,
     count: Int,
+    @DrawableRes icon: Int,
     title: String,
     options: Array<String>,
     selected: Int,
@@ -320,6 +336,7 @@ private fun Choice(
             shapes = rowShapes(index, count),
             colors = rowColors(),
             modifier = Modifier.semantics { role = Role.DropdownList },
+            leadingContent = { Badge(icon) },
             trailingContent = { Icon(painterResource(R.drawable.ic_unfold_more), contentDescription = null) },
             supportingContent = {
                 Column {

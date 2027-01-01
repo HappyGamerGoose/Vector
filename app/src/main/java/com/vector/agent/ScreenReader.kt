@@ -199,10 +199,58 @@ class ScreenContent(
     }
 
     /**
+     * What tells [target] from others of the same name, such as the name of the contact that a "Call" belongs to. Empty if
+     * there are no others, or if nothing says for sure.
+     */
+    fun whose(target: UiElement): String {
+        val (twins, texts) = around(target) ?: return ""
+        return inShort(textsOf(part(target), twins, texts).map { it.text })
+    }
+
+    private fun part(it: UiElement) = Part(it.label, it.path, it.bounds.left..it.bounds.right, it.bounds.top..it.bounds.bottom)
+
+    /** Others of the same name, and the texts that may tell them apart. Null if there are no others. */
+    private fun around(target: UiElement): Pair<List<Part>, List<Part>>? {
+        if (!target.isPressed) return null
+        val twins = elements.filter { it !== target && it.isPressed && it.name == target.name }.ifEmpty { return null }
+        // What is part of the button itself says nothing more about it. A row that can be pressed has its texts in its own label.
+        val texts = elements.filter {
+            it !== target && it.label != target.label && it.label.any(Char::isLetterOrDigit) && it.kind !in NOT_BESIDE && it.partOf?.kind != "button" &&
+                it.partOf !== target && it.bounds.height() < target.bounds.height() * MAX_LINES && isOnPage(it) == isOnPage(target) && layerOf(it) == layerOf(target)
+        }
+        return twins.map(::part) to texts.map(::part)
+    }
+
+    private fun isOnPage(element: UiElement) = element.id - 1 in pageParts
+
+    private fun inShort(texts: List<String>) =
+        texts.distinct().joinToString(" ").let { if (it.length > MAX_BESIDE) it.take(MAX_BESIDE) + "…" else it }
+
+    /**
+     * What a press at a point is meant for, when it only just misses. Models that give positions are often a little off.
+     * Nothing, or only something large such as a page, must be at the point, and only one thing within [reach].
+     */
+    fun near(x: Int, y: Int, reach: Int): UiElement? {
+        val hit = at(x, y)
+        if (hit != null && hit.kind !in CONTAINERS) return hit
+        val top = windows.filter { it.bounds.contains(x, y) }.maxOfOrNull { it.layer } ?: 0
+        return elements.filter {
+            (it.isPressed || it.kind == ScreenReader.FIELD) && layerOf(it) >= top && Rect(it.bounds).apply { inset(-reach, -reach) }.contains(x, y)
+        }.singleOrNull() ?: hit
+    }
+
+    /**
      * The text on the same line as [target], or just above it. In a list where every row has a "Delete", it says what
      * would be deleted. A row that can be pressed as a whole has that text in its own label. Empty if there is none.
      */
     fun beside(target: UiElement): String {
+        whose(target).ifEmpty { null }?.let { return it }
+        around(target)?.let { (twins, texts) ->
+            // Not clear which of the two it is, so whoever reads this should know where each of them is.
+            val near = neighboursOf(part(target), twins, texts)
+            val both = listOfNotNull(near.above?.let { "${inShort(listOf(it.text))} (above)" }, near.below?.let { "${inShort(listOf(it.text))} (below)" })
+            if (both.isNotEmpty()) return both.joinToString(", ")
+        }
         val place = target.bounds
         fun isOnLine(it: UiElement) = it.bounds.top < place.centerY() && it.bounds.bottom > place.centerY()
         fun isAbove(it: UiElement) = it.bounds.bottom <= place.centerY() && place.top - it.bounds.bottom < place.height()
@@ -211,12 +259,12 @@ class ScreenContent(
         val inside = ancestors(target.node).toSet()
         val near = elements.filter {
             it !== target && saysSomething(it) && it.label != target.label && it.kind !in NOT_BESIDE &&
-                it.bounds.height() < place.height() * MAX_LINES && (isOnLine(it) || isAbove(it)) && layerOf(it) == layerOf(target) &&
+                it.bounds.height() < place.height() * MAX_LINES && (isOnLine(it) || isAbove(it)) && layerOf(it) == layerOf(target) && isOnPage(it) == isOnPage(target) &&
                 (it.isPressed || it.node !in inside) && target.node !in ancestors(it.node) // Last, because it takes the longest.
         }
         val nearest = near.maxByOrNull { it.bounds.bottom }?.bounds?.centerY() ?: return ""
         val found = near.filter(::isOnLine).ifEmpty { near.filter { nearest in it.bounds.top..it.bounds.bottom } } // The whole line, with the amount in it.
-        return found.map { it.label }.distinct().joinToString(" ").let { if (it.length > MAX_BESIDE) it.take(MAX_BESIDE) + "…" else it }
+        return inShort(found.map { it.label })
     }
 
     /**

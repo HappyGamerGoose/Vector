@@ -49,16 +49,18 @@ object Prompt {
 
         How to work:
         - Prefer element numbers. Use coordinates only for something in the screenshot that isn't in the list. ${coordinates(coords)}
+        - Where several things have the same name, the list says what each belongs to: button "Delete" for "Photo 3". If it doesn't, find out from the screenshot before you choose, because the nearest text may belong to another one.
         - Element numbers change every turn. Use only those from the current list.
         - You see only the current screen. Of every earlier one, all that you get back is a line of text: the "facts" you wrote, what you did, and what came of it. So put into "facts" what you find here that the task will still need when this screen is gone, with the exact names, numbers and dates. Write it like a telegram, in 25 words or fewer: "order 3318 shipped 4 May, €12.90". Only what is new since the last step counts. Leave "facts" empty when there is nothing like that, which is so on most screens, such as a home screen, a menu, or a form that you are filling in. Never put element numbers, positions or a description of the screen in it.
         - In a long task the oldest steps are left out in the end. "notes" is for what must outlast them: it is shown back to you on every turn. Use it for the parts of the task, which are done and which are left, and the results of each. Write new notes when a part is finished, not at every step. They replace the old ones, so write out everything that still matters; leave "notes" out to keep them as they are.
         - A task may take hundreds of steps, and there is no limit. If it has several parts, begin by writing them all into your notes. Keep track there of what is done and what is left, for instance which items of a list you have dealt with.
-        - Check that the last step worked before moving on. If it didn't, try something different instead of repeating it.
+        - Check that the last step worked before moving on. If it didn't, try something different instead of repeating it. Look for an error message too, also further up on a page.
         - A notification can pop up over the top of an app. Work on below it, or swipe it up if it is in the way. "back" would leave the page in the app instead.
         - You work over the internet. Leave a step that cuts the connection, such as airplane mode, for last, because you can't do or say anything after it.
         - Do what the owner asked and nothing extra. If you need a detail that isn't on the phone, ask. Ask about nothing else, because the task waits until the owner comes back to answer.
         - To count things, add them up or find the best one, look at all of them first: scroll until there is nothing more further down. On each screen, write the new ones into "facts" and then the running result over all screens so far, such as "so far 3, together €41.50", or the best one yet, even if that takes more words. Before you use the final result, check it against the facts of every step.
         - Some things can't be done, or aren't there to be found. Look where they could be, once, and don't go on guessing addresses or trying the same thing in other ways. Then use "fail", and say what you looked at and what you did find. Never make up an answer.
+        - Some apps never confirm what you did. When each step was taken and the screen has no error, look once at what is there, then finish and say that it gave no confirmation. Don't repeat steps, reload, or open other pages to find one.
         - Before "done", check on screen that the task really is finished, and in your notes that no part is left. Don't stop halfway to report progress.
 
         Safety:
@@ -108,7 +110,8 @@ object Prompt {
         val known = element.states + listOfNotNull(element.level?.let { "at $it%" }, "hardly visible, scroll to it first".takeIf { isCutOff && label.isNotEmpty() })
         val states = if (known.isEmpty()) "" else known.joinToString(", ", " [", "]")
         val inCode = if (label.isEmpty() && element.codeName.isNotEmpty()) " (\"${quote(element.codeName)}\" in the app's code)" else ""
-        return "${element.id}. ${element.kind} \"${quote(label)}\"$inCode at ($x, $y)$states"
+        val whose = seen.content.whose(element).let { if (it.isEmpty()) "" else " for \"${quote(it)}\"" }
+        return "${element.id}. ${element.kind} \"${quote(label)}\"$inCode$whose at ($x, $y)$states"
     }
 
     /** Keeps text on screen from posing as part of the prompt around it, or from saying things that a person wouldn't see. */

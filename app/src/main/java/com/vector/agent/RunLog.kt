@@ -8,7 +8,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 object RunLog {
     enum class State { NONE, RUNNING, DONE, FAILED, STOPPED }
 
-    class Entry(val action: String, val thought: String, val result: String)
+    /** @param kind the name of the action, such as "tap". */
+    class Entry(val action: String, val thought: String, val result: String, val kind: String = "")
 
     @Volatile var task = ""
         private set

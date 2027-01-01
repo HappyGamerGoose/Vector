@@ -222,16 +222,19 @@ class History {
         }
     }
 
-    private companion object {
-        /** How many of the last steps are never folded or left out. */
-        const val UNTOUCHED = 4
-        const val MIN_LENGTH = 2_500
-        const val WARN_AHEAD = 1_000
-        const val MAX_NOTES = 6_000
-        const val MAX_OLD = 200
-        const val MAX_FOLDED = 60
-        const val MAX_PARTS = 8
+    companion object {
+        /** True for a [result] that says no more than that the step was done. */
+        fun isRoutine(result: String) = result in ROUTINE
 
-        val ROUTINE = setOf("Tapped.", "Typed.", "Typed and pressed Enter.", "Pressed and held.", "Scrolled.", "Opened.", "Waited.", "Done.")
+        /** How many of the last steps are never folded or left out. */
+        private const val UNTOUCHED = 4
+        private const val MIN_LENGTH = 2_500
+        private const val WARN_AHEAD = 1_000
+        private const val MAX_NOTES = 6_000
+        private const val MAX_OLD = 200
+        private const val MAX_FOLDED = 60
+        private const val MAX_PARTS = 8
+
+        private val ROUTINE = setOf("Tapped.", "Typed.", "Typed and pressed Enter.", "Pressed and held.", "Scrolled.", "Opened.", "Waited.", "Done.")
     }
 }

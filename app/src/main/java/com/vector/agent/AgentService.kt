@@ -40,10 +40,12 @@ class AgentService : AccessibilityService() {
 
     @Volatile private var lastChangeAt = 0L
 
+    private class Message(val text: String, val at: Long)
     private class Click(val node: AccessibilityNodeInfo?, val at: Long)
 
     /** The last thing that an app said was pressed. */
     @Volatile private var lastClick: Click? = null
+    @Volatile private var lastMessage: Message? = null
     private var cardWindow = -1
     private var agent: Agent? = null
 
@@ -69,6 +71,13 @@ class AgentService : AccessibilityService() {
             if (event.packageName != packageName) lastClick = Click(event.source, event.eventTime)
             return // Nothing on the screen has changed yet.
         }
+        if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
+            // Notifications come this way too, but those are for the owner.
+            if (event.className?.endsWith("Toast") == true && event.packageName != packageName) {
+                lastMessage = Message(event.text.joinToString(" "), event.eventTime)
+            }
+            return
+        }
         if (event.packageName != packageName && !isAboutCard(event)) lastChangeAt = SystemClock.uptimeMillis()
     }
 
@@ -80,6 +89,9 @@ class AgentService : AccessibilityService() {
         val clicked = lastClick?.takeIf { it.at >= since }?.node ?: return false
         return clicked == target || clicked in ancestors(target) || target in ancestors(clicked)
     }
+
+    /** The short message that an app showed after [since], which is often gone before the next look at the screen. */
+    fun messageAfter(since: Long): String? = lastMessage?.takeIf { it.at >= since }?.text?.ifBlank { null }
 
     /**
      * Events about windows as a whole don't name an app, so the floating card's own have to be told apart by window.
@@ -159,7 +171,7 @@ class AgentService : AccessibilityService() {
     private fun watchScreen(on: Boolean) {
         val info = serviceInfo ?: return
         val readWindows = AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
-        info.eventTypes = if (on) CLICKS.fold(SCREEN_CHANGES, Int::or) else 0
+        info.eventTypes = if (on) CLICKS.fold(SCREEN_CHANGES, Int::or) or AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED else 0
         info.flags = if (on) info.flags or readWindows else info.flags and readWindows.inv()
         serviceInfo = info
         // Android also keeps a copy of the screen's contents in this app's memory, which takes events of its own.

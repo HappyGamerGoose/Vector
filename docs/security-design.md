@@ -5,7 +5,7 @@ Vector can see and control the screen, so it is built to do only what you approv
 | Risk | What Vector does |
 |---|---|
 | Use without consent | Nothing runs until you agree to a screen naming the address your screen is sent to. A new address needs a new agreement. |
-| Watching other apps | The service asks Android for no events between tasks, and tasks start only from the button in the app. |
+| Watching other apps | The service asks Android for no events between tasks, and tasks start only from the button in the app. During a task it also reads the short pop-up messages of apps, but not notifications. |
 | Approving one thing and getting another | Just before a touch, Vector looks again at what is there. If something has moved, appeared on top or been renamed, or, where money is involved, an amount on the page has changed, it touches nothing. The card shows the whole text or address, and **Allow** comes only after you have scrolled to the end. |
 | Ways around the approval question | Typing goes only into text fields, and a swipe too short to be one is refused. Addresses typed into a browser follow the same rule as links. |
 | The model granting itself access | It can't touch Android's permission and install prompts, screens Android hides, or Vector's own screens. Steps labelled Install, Allow, Play Protect and similar always ask, even with approvals off. |

@@ -2,6 +2,7 @@ package com.vector.agent
 
 import android.os.SystemClock
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
@@ -20,7 +22,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.ContainedLoadingIndicator
+import androidx.compose.material3.MaterialShapes
+import androidx.compose.material3.toShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -36,6 +40,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
@@ -83,12 +88,13 @@ fun CardContent(
     SideEffect { onScrollArea { textArea.takeIf { hasMore() } } }
     Surface(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-        shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        shape = RoundedCornerShape(32.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
         shadowElevation = 6.dp,
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // While it works the card stays as small as it can, because it covers part of the app.
             val working = message.mood == CardMessage.Mood.WORKING
             Row(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -113,9 +119,13 @@ fun CardContent(
                     maxLines = Int.MAX_VALUE,
                     Modifier
                         .weight(1f, fill = false)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
                         .onGloballyPositioned { textArea = it.boundsInRoot() }
                         .verticalScroll(scroll)
-                        .padding(horizontal = 4.dp),
+                        .padding(16.dp),
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
             }
             message.question?.let { Answers(it, scroll.takeIf { message.detail.isNotEmpty() }) }
@@ -124,12 +134,12 @@ fun CardContent(
 }
 
 @Composable
-private fun Detail(text: String, maxLines: Int, modifier: Modifier = Modifier) {
+private fun Detail(text: String, maxLines: Int, modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.onSurfaceVariant) {
     if (text.isEmpty()) return
     Text(
         text,
         modifier,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        color = color,
         overflow = TextOverflow.Ellipsis,
         maxLines = maxLines,
         style = MaterialTheme.typography.bodyMedium,
@@ -141,14 +151,18 @@ private fun Detail(text: String, maxLines: Int, modifier: Modifier = Modifier) {
 private fun MoodBadge(message: CardMessage) {
     val colors = MaterialTheme.colorScheme
     when (message.mood) {
-        CardMessage.Mood.WORKING -> LoadingIndicator(Modifier.size(40.dp))
+        CardMessage.Mood.WORKING -> ContainedLoadingIndicator(Modifier.size(44.dp))
         CardMessage.Mood.ASKING -> Badge(
             if (message.question?.wantsText == true) R.drawable.ic_help else R.drawable.ic_front_hand,
-            container = colors.tertiaryContainer,
-            content = colors.onTertiaryContainer,
+            size = 44.dp,
+            container = colors.tertiary,
+            content = colors.onTertiary,
+            shape = MaterialShapes.Cookie9Sided.toShape(),
         )
-        CardMessage.Mood.DONE -> Badge(R.drawable.ic_check, container = colors.primary, content = colors.onPrimary)
-        CardMessage.Mood.FAILED -> Badge(R.drawable.ic_error, container = colors.errorContainer, content = colors.onErrorContainer)
+        CardMessage.Mood.DONE -> 
+            Badge(R.drawable.ic_check, size = 44.dp, container = colors.primary, content = colors.onPrimary, shape = MaterialShapes.Cookie9Sided.toShape())
+        CardMessage.Mood.FAILED -> 
+            Badge(R.drawable.ic_error, size = 44.dp, container = colors.errorContainer, content = colors.onErrorContainer, shape = MaterialShapes.Cookie9Sided.toShape())
     }
 }
 
@@ -187,6 +201,7 @@ private fun ColumnScope.Answers(question: CardMessage.Question, scroll: ScrollSt
         )
         LaunchedEffect(question) { focus.requestFocus() }
     }
+    val quiet = ButtonDefaults.buttonColors(MaterialTheme.colorScheme.surfaceContainerHighest, MaterialTheme.colorScheme.onSurface)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         val reply = { accepted: Boolean ->
             // A tap that was meant for the app underneath, or for "More", is not an answer.
@@ -194,7 +209,7 @@ private fun ColumnScope.Answers(question: CardMessage.Question, scroll: ScrollSt
             if (!tooSoon) question.onReply(accepted, answer.text.trim().toString())
         }
         if (question.no != null) {
-            AnswerButton(question.no, ButtonDefaults.filledTonalButtonColors(), Modifier.weight(1f)) { reply(false) }
+            AnswerButton(question.no, quiet, Modifier.weight(1f)) { reply(false) }
         }
         if (unread) {
             AnswerButton(stringResource(R.string.more), ButtonDefaults.buttonColors(), Modifier.weight(1f)) {
@@ -214,7 +229,7 @@ private fun AnswerButton(text: String, colors: ButtonColors, modifier: Modifier,
     Button(
         onClick = onClick,
         shapes = ButtonDefaults.shapes(),
-        modifier = modifier.heightIn(min = 48.dp).semantics { isSensitiveData = true },
+        modifier = modifier.heightIn(min = 56.dp).semantics { isSensitiveData = true },
         colors = colors,
     ) { Text(text) }
 }
