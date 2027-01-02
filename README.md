@@ -53,15 +53,23 @@ It also never types into password fields, sends nothing from apps that forbid sc
 
 ## Install
 
-Install Vector from a computer. In some countries Google Play Protect blocks it if you open the APK on the phone itself, because it uses Android's Accessibility service. [More about that and other warnings](docs/android-warnings.md).
+In some countries Google Play Protect blocks Vector if you open the APK from a browser, messaging app or file manager, because it uses Android's Accessibility service. Use F-Droid or a computer instead. [More about that and other warnings](docs/android-warnings.md).
 
-### On Windows, with one command
+### On the phone, with F-Droid
+
+1. Install [F-Droid](https://f-droid.org/), an open-source app store.
+2. Open [Vector's install page](https://happygamergoose.github.io/Vector/) on the phone and tap **Add to F-Droid**.
+3. Look for Vector in F-Droid and tap **Install**. Updates appear there too.
+
+Google doesn't say whether Play Protect lets app stores like F-Droid install such apps everywhere. If it blocks this too, install from a computer.
+
+### From Windows, with one command
 
 1. On the phone, open **Settings > About phone** and tap **Build number** seven times. Then turn on **USB debugging** in **Developer options**, and connect the phone by USB.
 2. Download [`install.ps1`](install.ps1) (open it and use the download button), open PowerShell in that folder, and run `powershell -ExecutionPolicy Bypass -File install.ps1`. Accept the prompt on the phone. The script gets `adb` from Google and the latest Vector from this page, and installs it. Run it again to update.
 3. Turn **USB debugging** off again.
 
-### By hand
+### From any computer, by hand
 
 1. On the computer, download the APK from the [latest release](https://github.com/HappyGamerGoose/Vector/releases/latest) and get Google's [platform tools](https://developer.android.com/tools/releases/platform-tools), which include `adb`.
 2. On the phone, open **Settings > About phone** and tap **Build number** seven times. Then turn on **USB debugging** in **Developer options**.

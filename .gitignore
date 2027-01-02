@@ -11,5 +11,6 @@ build/
 # This computer's paths, and the signing key with its password
 local.properties
 keystore.properties
+fdroid.properties
 *.jks
 *.keystore
