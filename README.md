@@ -55,6 +55,14 @@ It also never types into password fields, sends nothing from apps that forbid sc
 
 Install Vector from a computer. In some countries Google Play Protect blocks it if you open the APK on the phone itself, because it uses Android's Accessibility service. [More about that and other warnings](docs/android-warnings.md).
 
+### On Windows, with one command
+
+1. On the phone, open **Settings > About phone** and tap **Build number** seven times. Then turn on **USB debugging** in **Developer options**, and connect the phone by USB.
+2. Download [`install.ps1`](install.ps1) (open it and use the download button), open PowerShell in that folder, and run `powershell -ExecutionPolicy Bypass -File install.ps1`. Accept the prompt on the phone. The script gets `adb` from Google and the latest Vector from this page, and installs it. Run it again to update.
+3. Turn **USB debugging** off again.
+
+### By hand
+
 1. On the computer, download the APK from the [latest release](https://github.com/HappyGamerGoose/Vector/releases/latest) and get Google's [platform tools](https://developer.android.com/tools/releases/platform-tools), which include `adb`.
 2. On the phone, open **Settings > About phone** and tap **Build number** seven times. Then turn on **USB debugging** in **Developer options**.
 3. Connect the phone by USB, accept the prompt on it, and run `adb install Vector-2.0.apk`.
